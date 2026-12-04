@@ -67,7 +67,7 @@ FETCH = 'https://mempool.space/api/tx/{}/hex'
 STATUS = 'https://mempool.space/api/tx/{}/status'
 PUSH_PAGES = ('https://mempool.space/tx/push', 'https://blockstream.info/tx/push')   # pages that broadcast a raw transaction
 # The explorer's index (python3 -m qsb2 scan, docs/explorer.md): a URL, or an index.json on this computer.
-EXPLORER_INDEX = os.environ.get('PQSB_EXPLORER_INDEX', 'https://espressosystems.github.io/txns/index.json')
+EXPLORER_INDEX = os.environ.get('PQSB_EXPLORER_INDEX', 'https://quantum.espressosys.com/index.json')
 EXPLORER_PAGE = os.path.join(ROOT, 'explorer', 'index.html')
 EXPLAINER_PAGE = os.path.join(ROOT, 'tools', 'explainer.html')   # the How it works tab: the toy lock, step by step
 INDEX_MAX = 32 << 20                         # bytes: far above any real index, so a wrong address cannot fill memory

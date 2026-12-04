@@ -450,7 +450,7 @@ it was updated; with no transactions it says "No PQSB transactions yet".
 ### In the builder
 
 The builder (`tools/pqsb_app.py`, [`pqsb-app.md`](pqsb-app.md)) shows the same page in its Explorer tab. Its own local
-server downloads `index.json` from `https://espressosystems.github.io/txns/index.json`, or the address in `PQSB_EXPLORER_INDEX`,
+server downloads `index.json` from `https://quantum.espressosys.com/index.json`, or the address in `PQSB_EXPLORER_INDEX`,
 and writes it into the page, which then drops its own title and footer. So a published index serves both the website and
 every builder that points at it, and the builders ask the same "has it changed?" question as the page does.
 

@@ -136,7 +136,7 @@ The Explorer tab shows every PQSB transaction on mainnet: the explorer of [`expl
 its website, inside the builder. Its data is the explorer's `index.json`, which `python3 -m qsb2 scan` writes
 ([`explorer.md`](explorer.md)):
 
-* The tab reads `https://espressosystems.github.io/txns/index.json`. To read another https:// address, or an `index.json` on
+* The tab reads `https://quantum.espressosys.com/index.json`. To read another https:// address, or an `index.json` on
   this computer from a scanner of your own, set `PQSB_EXPLORER_INDEX` before starting the tool.
 * The builder downloads the index when you open the tab or press **Refresh**, never before. It keeps the last copy and
   asks with its ETag and date, so an index that has not changed comes back as a short "not modified". If the address
