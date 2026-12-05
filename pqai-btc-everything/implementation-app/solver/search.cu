@@ -46,6 +46,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
+#include <chrono>
 
 #ifdef QSB_HOST_BUILD
 #include "host_shim.h"
@@ -1021,9 +1022,9 @@ static void load_job(const char *path, Job *job) {
 /* ============================================================ host: main */
 
 static double now_s() {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec + t.tv_nsec / 1e9;
+    return std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()
+    ).count();
 }
 
 static void check(cudaError_t e, const char *what) {
