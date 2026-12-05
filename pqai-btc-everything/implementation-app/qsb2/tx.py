@@ -157,11 +157,13 @@ def script_of_address(addr, network):
     """The scriptPubKey an address pays: segwit of any version, or a base58 P2PKH or P2SH address."""
     low = addr.lower()
     if low.startswith(HRP[network] + '1'):
+        if addr != low and addr != addr.upper(): raise ValueError('an address in mixed case')
         hrp, data = low[:low.rindex('1')], [_CHARSET.index(c) for c in low[low.rindex('1') + 1:]]
         if hrp != HRP[network]: raise ValueError('the address is for another network')
         const = _polymod(_expand(hrp) + data)
         if const not in (1, 0x2bc830a3): raise ValueError('bad address checksum')
         version, prog = data[0], bytes(_bits(data[1:-6], 5, 8, False))
+        if version > 16: raise ValueError('a witness version above 16')
         if (version == 0) != (const == 1): raise ValueError('wrong checksum type for the witness version')
         if not 2 <= len(prog) <= 40 or (version == 0 and len(prog) not in (20, 32)): raise ValueError('bad witness program')
         return bytes([version + 0x50 if version else 0, len(prog)]) + prog
