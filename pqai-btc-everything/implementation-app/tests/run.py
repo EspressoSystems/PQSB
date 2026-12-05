@@ -49,6 +49,16 @@ def basics():
          == 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4')
     test('bech32: decoded back to its script', script_of_address('bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4', 'main')
          == bytes.fromhex('0014751e76e8199196d454941c45d1b3a323f1433bd6'))
+    def refused(addr):
+        try: script_of_address(addr, 'main')
+        except ValueError: return True
+        return False
+    prog = bytes(range(32))
+    test('bech32: witness versions 0 to 16 are decoded, 17 to 31 refused (they would not be pushes in a script)',
+         all(not refused(segwit_address('main', v, prog)) for v in (0, 1, 16))
+         and all(refused(segwit_address('main', v, prog)) for v in range(17, 32)))
+    test('bech32: an address in mixed case is refused, all lower or all upper case accepted',
+         refused('bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kV8f3t4') and not refused('BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4'))
     a, b = b'\x01\x02', b'\x03'
     s = push(a) + push(b) + push(a) + bytes([0x4c, 3]) + push(a)[:3]       # the third push of a sits inside PUSHDATA1
     test('FindAndDelete: removes pushes at opcode boundaries only', find_and_delete(s, a) == push(b) + bytes([0x4c, 3]) + push(a)[:3])
