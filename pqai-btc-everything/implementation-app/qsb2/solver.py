@@ -94,10 +94,12 @@ def job(lock, tx, amount, start=LOCKTIME_START, count=LOCKTIME_COUNT):
 
 
 def default_solver():
-    """The GPU build if there is one (search_metal on an Apple silicon Mac, search with CUDA); else the CPU build with
-    the SHA-256 instructions (search_armsha_cpu on 64-bit ARM, search_shani_cpu on x86-64 with the SHA extensions);
-    else the CPU build."""
-    for name in ('search_metal', 'search', 'search_armsha_cpu', 'search_shani_cpu', 'search_cpu'):
+    """The GPU build if there is one (search_metal on an Apple silicon Mac, search / search.exe with CUDA); else the CPU
+    build with the SHA-256 instructions (search_armsha_cpu on 64-bit ARM, search_shani_cpu on x86-64 with the SHA
+    extensions); else the CPU build."""
+    names = (('search.exe', 'search_shani_cpu.exe', 'search_cpu.exe') if sys.platform == 'win32'
+             else ('search_metal', 'search', 'search_armsha_cpu', 'search_shani_cpu', 'search_cpu'))
+    for name in names:
         path = os.path.join(SOLVER_DIR, name)
         if os.path.exists(path): return path
     return None
@@ -121,7 +123,7 @@ def cpu_has_sha():
 
 
 def is_cpu(solver):
-    return os.path.basename(solver).endswith('_cpu')
+    return os.path.splitext(os.path.basename(solver))[0].endswith('_cpu')
 
 
 def launch_tries(expected, solver, most):
