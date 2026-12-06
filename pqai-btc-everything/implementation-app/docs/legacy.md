@@ -205,11 +205,13 @@ mainnet in blocks 978,535 and 978,560, both mined by MARA Pool at 3.0 sat/vB ([`
 python3 -m qsb2 legacy new lock.json --level 124
 python3 -m qsb2 legacy fundtx lock.json --input TXID:VOUT --input-sats S --value V --change ADDRESS --fee F > fund.unsigned.hex
 bitcoin-cli signrawtransactionwithwallet $(cat fund.unsigned.hex)          # save the signed hex as fund.hex
-python3 -m qsb2 legacy spend lock.json --funding fund.hex --to ADDRESS --fee F
+python3 -m qsb2 legacy spend lock.json --funding fund.hex --to ADDRESS --satvb RATE
 ```
 
 The spend is checked by the model and by Bitcoin Core's consensus library before it is written to
-`lock.spend.hex`. The nonce is the sequence number and the locktime; the spend has one output.
+`lock.spend.hex`. The nonce is the sequence number and the locktime; the spend has one output. Its fee comes from
+`--satvb`, a rate in sat/vB, or from `--fee`, in sats: the rate is multiplied by the spend's size bound, 1,750 bytes
+at level 124, so the fee never comes out under the rate.
 
 **Without a node.** An ordinary wallet cannot pay a bare script, so the funding can come from a key of an ordinary
 P2WPKH output that the signer holds: fund that address from any wallet, then sign the funding here.
