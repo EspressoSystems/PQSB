@@ -7,7 +7,8 @@
     p2wsh spend LOCK.json --outpoint TXID:V --amount SATS --to ADDR --fee SATS [--funding FUND.hex]
                 [--solver PATH | --python]   search, check, write LOCK.spend.hex for your own node to broadcast;
                                              a fee under 1 sat/vB is refused (--low-fee writes it all the same)
-    p2wsh demo [--level 80] [--real] [--python]      funded, spent, relayed and mined on regtest; test limits unless --real
+    p2wsh demo [--level 80] [--real] [--solver PATH | --python]   funded, spent, relayed and mined on regtest; test limits
+                                             unless --real
     p2wsh rate [--solver PATH]               the solver's rate here, and the time to sign at each level
 
     legacy new LOCK.json --level 124 [--D 58] [--network N]   the legacy lock with four components
@@ -256,6 +257,7 @@ def p2wsh_build_spend(lock, network, outpoint, amount, to, fee, how=None, log=pr
         if not path: raise SystemExit('no solver: run solver/build.sh, or --python for test limits')
         sol, tries, secs = solver.search(lock, tx, amount, path, log=log)
         log(f'  found by {os.path.basename(path)}: {tries:,} tries in {secs:,.0f} s')
+        tx.search_figures = dict(solver=os.path.basename(path), tries=tries, seconds=secs)
     tx.inputs[0].witness = lock.witness(tx, amount, sol)
     return tx
 
@@ -321,7 +323,7 @@ def cmd_p2wsh_demo(a):
         node.call('generatetoaddress', 1, node.addr)
         amount = fund.outputs[vout][0]
         tx = p2wsh_build_spend(lock, 'regtest', f'{fid}:{vout}', amount, node.call('getnewaddress'), 2_000,
-                               'python' if a.python else None)
+                               'python' if a.python else a.solver)
         raw = tx.serialize().hex()
         print(f'  the spend leaves a forger {lock.left:,} arrangements of its openings; the bound for it 2^{math.log2(lock.forgery_bound(lock.left)):.2f}')
         good, why, peak = model.run(lock.script, tx.inputs[0].witness[:-1], tx, 0, amount, legacy=False)
@@ -335,6 +337,9 @@ def cmd_p2wsh_demo(a):
         bad.outputs = [(tx.outputs[0][0] - 1, tx.outputs[0][1])]
         print('the same witness paying one satoshi less: model', model.run(lock.script, bad.inputs[0].witness[:-1], bad, 0,
               amount, legacy=False)[1] + ';', 'consensus library', _yes(check.consensus(bad.serialize().hex(), fund_hex, vout)))
+        fig = getattr(tx, 'search_figures', None)
+        print(f'txid {tx.txid()}; sequence {tx.inputs[0].sequence}, locktime {tx.locktime}' +
+              (f'; {fig["tries"]:,} tries in {fig["seconds"]:.2f} s in {fig["solver"]}' if fig else ''))
     finally:
         node.stop()
 
@@ -582,6 +587,7 @@ def main(argv=None):
     s.add_argument('--funding', help='the funding transaction as hex, for a check by the consensus library')
     s.add_argument('--low-fee', action='store_true', help='write a spend that pays under 1 sat/vB, which many nodes do not relay')
     s = w.add_parser('demo'); s.add_argument('--python', action='store_true')
+    s.add_argument('--solver', help='the solver to search with; by default the one built in solver/')
     s.add_argument('--level', choices=P2WSH_LEVELS, default='80')
     s.add_argument('--real', action='store_true', help='the level\'s real lengths; without it every position at 59 bytes')
     s = w.add_parser('rate'); s.add_argument('--solver', help='the solver to measure; by default the one built in solver/')
