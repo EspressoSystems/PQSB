@@ -163,8 +163,12 @@ checked by these tests; it is not machine-checked for this script.
 
 ```sh
 python3 -m qsb2 p2wsh new lock.json --level 80         # prints the address to fund; fund it once
-python3 -m qsb2 p2wsh spend lock.json --outpoint TXID:VOUT --amount SATS --to ADDRESS --fee SATS --funding fund.hex
+python3 -m qsb2 p2wsh spend lock.json --outpoint TXID:VOUT --amount SATS --to ADDRESS --satvb RATE --funding fund.hex
 ```
+
+`--satvb` takes the fee as a rate in sat/vB, and `--fee` as sats; one of them is required. A rate is multiplied by the
+most the spend can take, which the lock's sizes give before the search begins, and rounded up, so the fee it writes
+never comes out under that rate. The command prints the fee and the rate the finished spend comes to.
 
 `--funding` takes the funding transaction as hex and runs Bitcoin Core's consensus library on the spend before it is
 written. The spend goes to `lock.spend.hex`; broadcast it from your own node. `lock.json` is marked as spent, and a

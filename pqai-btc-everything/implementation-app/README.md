@@ -121,13 +121,18 @@ python3 tests/run.py --regtest                      # every demo the tests run
 ```sh
 python3 -m qsb2 p2wsh new lock.json --level 80      # prints the address to fund
 # fund that address once, from any wallet; save the funding transaction's hex as fund.hex
-python3 -m qsb2 p2wsh spend lock.json --outpoint TXID:VOUT --amount SATS --to ADDRESS --fee SATS --funding fund.hex
+python3 -m qsb2 p2wsh spend lock.json --outpoint TXID:VOUT --amount SATS --to ADDRESS --satvb RATE --funding fund.hex
 bitcoin-cli sendrawtransaction $(cat lock.spend.hex)
 ```
 
+The fee is given either as `--fee` in sats or as `--satvb` in sat/vB. A rate is turned into sats against the most the
+spend can take, which the lock's own sizes give before the search, so the spend never comes out under the rate you
+name; `spend` prints the fee and the rate it comes to. A fee under 1 sat/vB is refused, which many nodes do not relay.
+
 `spend` searches with the GPU build when there is one, then a CPU build with the SHA-256 instructions (ARM, or x86-64
 with the SHA extensions), then the CPU build. The spend is about
-1,060 vB (1,076 vB at levels 87 and 95) and standard, so any node relays it.
+1,060 vB (1,076 vB at levels 87 and 95) and standard, so any node relays it. The fee barely moves with the level: 1,060
+vB at level 64 and 1,076 vB at level 95, so choose a level for the time to sign, not for the fee.
 
 **Legacy PQSB.**
 
@@ -135,8 +140,11 @@ with the SHA extensions), then the CPU build. The spend is about
 python3 -m qsb2 legacy new lock.json --level 124    # or another level of the table
 python3 -m qsb2 legacy fundtx lock.json --input TXID:VOUT --input-sats S --value V --change ADDRESS --fee F > fund.unsigned.hex
 bitcoin-cli signrawtransactionwithwallet $(cat fund.unsigned.hex)    # save the signed hex as fund.hex
-python3 -m qsb2 legacy spend lock.json --funding fund.hex --to ADDRESS --fee F
+python3 -m qsb2 legacy spend lock.json --funding fund.hex --to ADDRESS --satvb RATE
 ```
+
+`legacy spend` takes the fee the same two ways as `p2wsh spend`: `--fee` in sats or `--satvb` in sat/vB, from the
+spend's own size bound (1,750 bytes at level 124 to a P2WPKH address).
 
 An ordinary wallet cannot pay a bare script, so `fundtx` builds the funding transaction. It can also sign it with the
 key of an ordinary P2WPKH output (`--key`, see [`docs/legacy.md`](docs/legacy.md)). The funding output holds the whole

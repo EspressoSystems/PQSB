@@ -4,15 +4,18 @@
     check-mainnet                            the spends of the first P2WSH lock on mainnet, rebuilt and checked from public data
 
     p2wsh new LOCK.json [--level 80] [--network N]   a lock with fresh secrets; prints the address to fund
-    p2wsh spend LOCK.json --outpoint TXID:V --amount SATS --to ADDR --fee SATS [--funding FUND.hex]
+    p2wsh spend LOCK.json --outpoint TXID:V --amount SATS --to ADDR (--fee SATS | --satvb RATE) [--funding FUND.hex]
                 [--solver PATH | --python]   search, check, write LOCK.spend.hex for your own node to broadcast;
-                                             a fee under 1 sat/vB is refused (--low-fee writes it all the same)
+                                             the fee is --fee sats, or --satvb times the most the spend can take
+                                             (known before the search); under 1 sat/vB is refused (--low-fee
+                                             writes it all the same)
     p2wsh demo [--level 80] [--real] [--python]      funded, spent, relayed and mined on regtest; test limits unless --real
     p2wsh rate [--solver PATH]               the solver's rate here, and the time to sign at each level
 
     legacy new LOCK.json --level 124 [--D 58] [--network N]   the legacy lock with four components
     legacy fundtx LOCK.json --input TXID:V --input-sats S --value V --change ADDR --fee F [--key KEY.json --prev PREV.hex]
-    legacy spend LOCK.json --funding FUND.hex --to ADDR --fee F [--output N | --outpoint TXID:N] [--solver PATH | --python]
+    legacy spend LOCK.json --funding FUND.hex --to ADDR (--fee F | --satvb RATE) [--output N | --outpoint TXID:N]
+                [--solver PATH | --python]
     legacy demo [--level 124] [--D 58] [--solver PATH | --python]   funded, spent and mined on regtest
     legacy rate [--solver PATH] [--quick]    the search's rates here (Python's, or the solver's), and the time to sign at each level
 
@@ -286,7 +289,20 @@ def p2wsh_build_spend(lock, network, outpoint, amount, to, fee, how=None, log=pr
 
 def _low_fee(fee, vsize):
     return (f'not written: a fee of {fee:,} sats is under 1 sat/vB for this spend of {vsize:,} vB, and many nodes relay nothing '
-            f'below that. The lock is not spent: run it again with --fee {vsize:,} or more (--low-fee writes it as it is).')
+            f'below that. The lock is not spent: run it again with --fee {vsize:,} or more, or --satvb 1 or more '
+            f'(--low-fee writes it as it is).')
+
+
+def _fee_of(a, most):
+    """The fee in sats: --fee as it is, or --satvb times the most the spend can take. `most` bounds the spend's
+    virtual bytes and is known before the search, which can be long, so the fee a rate names never falls under that
+    rate once the spend is built. The rate's range is the one the app takes (tools/pqsb_app.py, rate())."""
+    if a.fee is not None: return a.fee
+    if not (0 < a.satvb <= 10_000): sys.exit('--satvb takes a fee rate in sat/vB: a number above 0 and at most 10,000')
+    if not most: sys.exit('--satvb needs the spend\'s size, which this lock does not give: give --fee in sats instead')
+    fee = math.ceil(a.satvb * most)
+    if fee < 1: sys.exit('--satvb takes a fee rate in sat/vB: a number above 0 and at most 10,000')
+    return fee
 
 
 def _p2wsh_coin(a, lock):
@@ -295,7 +311,8 @@ def _p2wsh_coin(a, lock):
     A spend of a coin that does not exist can never be mined, and the lock would be spent on it all the same."""
     m = re.fullmatch(r'([0-9a-fA-F]{64}):(\d{1,6})', a.outpoint)
     if not m: sys.exit('--outpoint is TXID:OUTPUT: a txid of 64 hex characters, and the number of its output')
-    if a.amount <= 0 or a.fee <= 0: sys.exit('--amount and --fee are in sats, above 0')
+    if a.amount <= 0: sys.exit('--amount is in sats, above 0')
+    if a.fee is not None and a.fee <= 0: sys.exit('--fee is in sats, above 0')
     if not a.funding: return
     try: f = parse_tx(bytes.fromhex(open(a.funding).read().strip()))
     except (ValueError, IndexError): sys.exit(f'{a.funding} is not a transaction, as hex')
@@ -316,18 +333,20 @@ def _build_p2wsh_spend(a, d):
     _require_mainnet_verifier(d['network'])
     lock = p2wsh_pins.from_json(d)
     _p2wsh_coin(a, lock)
-    most = lock.spend_vsize(script_of_address(a.to, d['network'])) if hasattr(lock, 'spend_vsize') else 0   # before the search,
-    if a.fee < most - 1 and not a.low_fee: sys.exit(_low_fee(a.fee, most))                                   # which can be long
-    tx = p2wsh_build_spend(lock, d['network'], a.outpoint, a.amount, a.to, a.fee, 'python' if a.python else a.solver)
+    most = lock.spend_vsize(script_of_address(a.to, d['network'])) if hasattr(lock, 'spend_vsize') else 0   # before the
+    fee = _fee_of(a, most)                                                                                  # search
+    if a.satvb is not None: print(f'fee {fee:,} sats: {a.satvb:g} sat/vB for a spend of at most {most:,} vB')
+    if fee < most - 1 and not a.low_fee: sys.exit(_low_fee(fee, most))
+    tx = p2wsh_build_spend(lock, d['network'], a.outpoint, a.amount, a.to, fee, 'python' if a.python else a.solver)
     good, why, _ = model.run(lock.script, tx.inputs[0].witness[:-1], tx, 0, a.amount, legacy=False)
     c = check.consensus(tx.serialize().hex(), open(a.funding).read().strip(), tx.inputs[0].vout) if a.funding else None
     print(f'model: {why}; consensus library: {_yes(c) if a.funding else "not run (no --funding)"}; '
-          f'relay rules: {model.p2wsh_relay_rules(tx.inputs[0].witness) or "all hold"}; vsize {tx.vsize():,}')
+          f'relay rules: {model.p2wsh_relay_rules(tx.inputs[0].witness) or "all hold"}; vsize {tx.vsize():,}, '
+          f'fee {fee:,} sats ({fee / tx.vsize():.2f} sat/vB)')
     if d['network'] == 'main' and c is not True: sys.exit('mainnet spend requires funding and a passing consensus verifier')
     if not good or c is False: sys.exit('not written: a check refused it')
-    if a.fee < tx.vsize() and not a.low_fee: sys.exit(_low_fee(a.fee, tx.vsize()))
+    if fee < tx.vsize() and not a.low_fee: sys.exit(_low_fee(fee, tx.vsize()))
     return tx
-
 
 
 def cmd_p2wsh_demo(a):
@@ -498,7 +517,7 @@ def cmd_legacy_spend(a):
 
 def _build_legacy_spend(a, d):
     _require_mainnet_verifier(d['network'])
-    if a.fee <= 0: sys.exit('--fee is in sats, above 0')
+    if a.fee is not None and a.fee <= 0: sys.exit('--fee is in sats, above 0')
     lock = _load_legacy(d)
     fund_hex = open(a.funding).read().strip()
     output = a.output
@@ -510,15 +529,18 @@ def _build_legacy_spend(a, d):
             sys.exit('--funding is not the transaction of --outpoint: it changed since the spend was asked for, and nothing is signed')
         output = int(m[2])
     fid, vout, amt = parse_funding(bytes.fromhex(fund_hex), lock.script, output)
-    outputs = [(amt - a.fee, script_of_address(a.to, d['network']))]
+    most = lock.spend_size(script_of_address(a.to, d['network']))                   # before the search, which can be long
+    fee = _fee_of(a, most)
+    if a.satvb is not None: print(f'fee {fee:,} sats: {a.satvb:g} sat/vB for a spend of at most {most:,} vB')
+    outputs = [(amt - fee, script_of_address(a.to, d['network']))]
     if outputs[0][0] < 546: sys.exit('the fee leaves too little to pay out')
-    print(f'funding {fid}:{vout}, {amt:,} sats; paying {outputs[0][0]:,}, fee {a.fee:,}')
+    print(f'funding {fid}:{vout}, {amt:,} sats; paying {outputs[0][0]:,}, fee {fee:,}')
     tx, _ = legacy_build_spend(lock, (fid, vout), outputs, how='python' if a.python else a.solver)
     raw = tx.serialize().hex()
     good, why, peak = model.run(lock.script, _scriptsig_stack(tx), tx, 0)
     c = check.consensus(raw, fund_hex, vout)
     print(f'model: {why}, peak stack {peak}; consensus library: {_yes(c)}; {len(raw) // 2:,} bytes, '
-          f'{a.fee / (len(raw) // 2):.2f} sat/vB')
+          f'{fee / (len(raw) // 2):.2f} sat/vB')
     if d['network'] == 'main' and c is not True: sys.exit('mainnet spend requires funding and a passing consensus verifier')
     if not good or c is False: sys.exit('not written: a check refused it')
     return tx
@@ -625,7 +647,11 @@ def main(argv=None):
                    help='the forger\'s bound, in bits (see the README)')
     s = w.add_parser('spend'); s.add_argument('file'); s.add_argument('--outpoint', required=True)
     s.add_argument('--amount', type=int, required=True); s.add_argument('--to', required=True)
-    s.add_argument('--fee', type=int, required=True); s.add_argument('--solver'); s.add_argument('--python', action='store_true')
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument('--fee', type=int, help='the fee in sats')
+    g.add_argument('--satvb', type=float, help='the fee rate in sat/vB, above 0 and at most 10,000: the fee is this rate '
+                                               'times the most the spend can take')
+    s.add_argument('--solver'); s.add_argument('--python', action='store_true')
     s.add_argument('--funding', help='the funding transaction as hex, for a check by the consensus library')
     s.add_argument('--low-fee', action='store_true', help='write a spend that pays under 1 sat/vB, which many nodes do not relay')
     s = w.add_parser('demo'); s.add_argument('--python', action='store_true')
@@ -643,7 +669,11 @@ def main(argv=None):
     s.add_argument('--key', help='sign the input here: a JSON file with the key of an ordinary P2WPKH output')
     s.add_argument('--prev', help='the transaction that paid the key, as hex: its output is checked, and the consensus library runs')
     s = l.add_parser('spend'); s.add_argument('file'); s.add_argument('--funding', required=True)
-    s.add_argument('--to', required=True); s.add_argument('--fee', type=int, required=True)
+    s.add_argument('--to', required=True)
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument('--fee', type=int, help='the fee in sats')
+    g.add_argument('--satvb', type=float, help='the fee rate in sat/vB, above 0 and at most 10,000: the fee is this rate '
+                                               'times the most the spend can take')
     s.add_argument('--output', type=int, help='for a funding transaction that pays the lock more than once: the output to '
                                               'spend. The others stay locked for good')
     s.add_argument('--outpoint', help='TXID:OUTPUT of the funding to spend: --funding must be that transaction, and that '

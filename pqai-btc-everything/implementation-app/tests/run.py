@@ -368,6 +368,89 @@ def p2wsh_levels():
     test('a file with another script, and a file of the first version (clamp: true), are refused', refused and wrong)
 
 
+def p2wsh_fee_rate():
+    """--satvb: the fee as the rate times the spend's size bound, known before the search, and the flags the parser
+    refuses. The app takes a rate as well (tools/pqsb_app.py, rate() and fee_of_spend), so this is the CLI's half of
+    the same rule."""
+    print('fees: --satvb, --fee, and what the parser refuses')
+    from argparse import Namespace
+    from qsb2 import cli
+    import tempfile
+    to = segwit_address('regtest', 0, bytes(20))           # a regtest lock, so that no funding and no verifier are needed
+    spk = script_of_address(to, 'regtest')
+    ok, seen = True, []
+    for b in (64, 80, 95):
+        most = p2wsh_pins.PinLock.level(b).spend_vsize(spk)
+        for r in (1, 1.5, 2, 2.5, 37.25, 10_000):
+            fee = cli._fee_of(Namespace(fee=None, satvb=r), most)
+            ok &= fee == math.ceil(r * most) and fee >= r * most and fee / most >= r
+            seen.append(f'{b}: {r:g} -> {fee:,}')
+    most = p2wsh_pins.PinLock.level(80).spend_vsize(spk)
+    test(f'--satvb: the fee is the rate times the size bound, rounded up, so never under that rate',
+         ok, '; '.join(seen[:3]) + '; ...')
+    test('--fee is taken as it is, alone and beside a rate',
+         cli._fee_of(Namespace(fee=4_242, satvb=None), most) == 4_242
+         and cli._fee_of(Namespace(fee=4_242, satvb=9.0), most) == 4_242)
+    passed = []
+    for r in (0, -1, 10_001, float('nan'), float('inf')):
+        try: cli._fee_of(Namespace(fee=None, satvb=r), most); passed.append(r)
+        except SystemExit: pass
+    test('a rate of 0, below 0, above 10,000, nan or infinity is refused', not passed,
+         f'{len(passed)} of 5 accepted' if passed else '5 refused')
+    lk = legacy_four.Lock.level(124)
+    sizes = [lk.spend_size(spk), p2wsh_pins.PinLock.level(88).spend_vsize(spk)]
+    test('the same rule on a legacy lock and on a SegWit lock of level 88: bounds of 1,750 and 1,060 bytes',
+         sizes == [1_750, 1_060] and all(cli._fee_of(Namespace(fee=None, satvb=3), n) == math.ceil(3 * n) for n in sizes),
+         f'{sizes}')
+
+    with tempfile.TemporaryDirectory() as td:
+        lock_path = os.path.join(td, 'LOCK.json')
+        subprocess.run([sys.executable, '-m', 'qsb2', 'p2wsh', 'new', lock_path, '--level', '64', '--network', 'regtest'],
+                       cwd=ROOT, capture_output=True, text=True)
+        most = p2wsh_pins.PinLock.level(64).spend_vsize(spk)
+        want = math.ceil(2.5 * most)
+        base = [sys.executable, '-m', 'qsb2', 'p2wsh', 'spend', lock_path, '--outpoint', '00' * 32 + ':0',
+                '--amount', '100000', '--to', to]
+        p = subprocess.run(base + ['--satvb', '2.5', '--python'], cwd=ROOT, capture_output=True, text=True)
+        spend = os.path.join(td, 'LOCK.spend.hex')
+        tx = parse_tx(bytes.fromhex(open(spend).read().strip())) if os.path.exists(spend) else None
+        test(f'--satvb 2.5, level 64: a spend written with a fee of {want:,} sats for at most {most:,} vB, '
+             f'{tx.vsize() if tx else 0:,} vB on the wire',
+             p.returncode == 0 and tx is not None and tx.vsize() <= most
+             and f'fee {want:,} sats: 2.5 sat/vB for a spend of at most {most:,} vB' in p.stdout
+             and f'({want / tx.vsize():.2f} sat/vB)' in p.stdout,
+             (p.stderr.strip().splitlines() or [''])[-1])
+        both = subprocess.run(base + ['--fee', '2000', '--satvb', '2'], cwd=ROOT, capture_output=True, text=True)
+        none = subprocess.run(base, cwd=ROOT, capture_output=True, text=True)
+        test('--fee with --satvb, and neither of them, are refused by the parser',
+             both.returncode == 2 and 'not allowed with argument --fee' in both.stderr
+             and none.returncode == 2 and 'one of the arguments --fee --satvb is required' in none.stderr)
+        lock_path = os.path.join(td, 'LOW.json')
+        subprocess.run([sys.executable, '-m', 'qsb2', 'p2wsh', 'new', lock_path, '--level', '64', '--network', 'regtest'],
+                       cwd=ROOT, capture_output=True, text=True)
+        low = subprocess.run([sys.executable, '-m', 'qsb2', 'p2wsh', 'spend', lock_path, '--outpoint', '00' * 32 + ':0',
+                              '--amount', '100000', '--to', to, '--satvb', '0.5', '--python'],
+                             cwd=ROOT, capture_output=True, text=True)
+        test('--satvb 0.5: refused before the search, the lock left unspent',
+             low.returncode != 0 and 'is under 1 sat/vB' in low.stderr
+             and not os.path.exists(os.path.join(td, 'LOW.spend.hex')),
+             (low.stderr.strip().splitlines() or [''])[-1])
+        # Legacy: the same flag, its own size bound (spend_size), the fee printed against the spend
+        lg = legacy_four.Lock.level(124, (58, 58, 58, 58))
+        fund = Tx(2, 0); fund.inputs.append(Input('5e' * 32, 0)); fund.outputs = [(50_000, lg.script)]
+        fund_path = os.path.join(td, 'FUND.hex'); open(fund_path, 'w').write(fund.serialize().hex() + '\n')
+        lg_path = os.path.join(td, 'LEGACY.json'); json.dump(legacy_four.to_json(lg, 'regtest'), open(lg_path, 'w'))
+        pay = segwit_address('regtest', 0, bytes(20))
+        spk_l = script_of_address(pay, 'regtest')
+        want_l = math.ceil(2 * lg.spend_size(spk_l))
+        q = subprocess.run([sys.executable, '-m', 'qsb2', 'legacy', 'spend', lg_path, '--funding', fund_path,
+                            '--to', pay, '--satvb', '2', '--python'], cwd=ROOT, capture_output=True, text=True)
+        test(f'legacy --satvb 2 at D = 58: a spend written with a fee of {want_l:,} sats for at most '
+             f'{lg.spend_size(spk_l):,} bytes, and the rate it comes to on the wire',
+             q.returncode == 0 and f'fee {want_l:,} sats: 2 sat/vB' in q.stdout and 'sat/vB' in q.stdout,
+             (q.stderr.strip().splitlines() or [''])[-1])
+
+
 
 
 _F4 = {}
@@ -568,7 +651,7 @@ def regtest():
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--regtest', action='store_true'); a = ap.parse_args()
-    basics(); curve(); figures(); mainnet(); p2wsh_spends(); p2wsh_solver_hits(); legacy_fundtx_key(); legacy_four_solver_hits(); legacy_default_solver(); legacy_four_solver_spend(); p2wsh_levels(); legacy_four_spends(); legacy_mainnet()
+    basics(); curve(); figures(); mainnet(); p2wsh_spends(); p2wsh_solver_hits(); legacy_fundtx_key(); legacy_four_solver_hits(); legacy_default_solver(); legacy_four_solver_spend(); p2wsh_levels(); p2wsh_fee_rate(); legacy_four_spends(); legacy_mainnet()
     if a.regtest: regtest()
     print(f'\n{len(failed)} failed, {len(skipped)} skipped')
     return 1 if failed else 0
