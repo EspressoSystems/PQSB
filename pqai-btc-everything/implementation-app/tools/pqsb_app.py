@@ -51,7 +51,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from qsb2 import check, cli as wallet_cli, ecc, estimates, legacy_four, p2wsh_pins, solver  # noqa: E402
+from qsb2 import check, cli as wallet_cli, ecc, estimates, legacy_four, p2wsh_pins, solver, vault  # noqa: E402
 from qsb2 import tx as txm  # noqa: E402
 from qsb2.script import hash160  # noqa: E402
 
@@ -339,8 +339,7 @@ def folder_kind():
 
 
 def lock_network(folder):
-    with open(os.path.join(folder, FILES['lock'])) as f:
-        lock = json.load(f)
+    lock = vault.read(os.path.join(folder, FILES['lock']))       # sealed too, with QSB2_PASSPHRASE set
     if not isinstance(lock, dict) or lock.get('network') not in NETWORKS:
         raise ValueError('the lock has an unknown network')
     return lock['network']
@@ -569,7 +568,7 @@ def not_spent():
 def legacy_lock_out(raw):
     """(txid, vout) of the output of the funding transaction raw that pays this folder's Legacy lock."""
     t = _parse(raw)
-    with open(path('lock')) as f: script = legacy_four.from_json(json.load(f)).script
+    script = legacy_four.from_json(vault.read(path('lock'))).script
     outs = [i for i, (_, s) in enumerate(t.outputs) if s == script]
     if not outs: raise ValueError('this transaction pays nothing to the vault\'s lock')
     if len(outs) > 1: raise ValueError("this transaction pays the vault's lock more than once: a vault takes one payment")
