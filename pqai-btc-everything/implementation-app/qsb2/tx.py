@@ -89,7 +89,12 @@ class Tx:
 
 
 def parse_tx(raw):
-    """A Tx from raw bytes, with its inputs' scripts and witnesses."""
+    """A Tx from raw bytes, with its inputs' scripts and witnesses. ValueError if they are not one, cut short included."""
+    try: return _parse_tx(raw)
+    except (IndexError, struct.error): raise ValueError('not a transaction: it ends too early') from None
+
+
+def _parse_tx(raw):
     tx = Tx(struct.unpack('<i', raw[:4])[0])
     seg = raw[4] == 0 and raw[5] == 1
     i = 6 if seg else 4
