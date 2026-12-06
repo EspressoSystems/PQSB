@@ -100,12 +100,29 @@ esac
 g++ $OPT -std=gnu++17 -x c++ -DQSB_HOST_BUILD -pthread -o search_cpu search.cu
 ```
 
-The cause of the arm64 regression is not identified here: neither flag above moves it, which points at the SHA-256
-intrinsics path (`sha256_armv8.h`) under `-O3` rather than at loop shape.
+The cause of the arm64 regression is not identified here, and these further rounds narrow it:
+
+| build | tries a second |
+|---|---|
+| plain C build, no `QSB_ARM_SHA`, `-O2` | 3.15 M |
+| the same, `-O3` | 3.14 M |
+| `search_armsha_cpu`, `qsb_sha_rounds` marked `noinline`, `-O2` | 5.21 M |
+| the same, `-O3` | 6.28 M |
+
+So `-O3` costs nothing on the generic path, and the loss is in the SHA-256 instructions path only (`sha256_armv8.h`).
+Not inlining `qsb_sha_rounds` makes both builds worse, which points at the inlined form with `q0` folded rather than
+at the call.
+
+## Beside the CPU build [measured]
+
+`search_armsha_cpu` at `-O2`, as the tools run it, reaches 40.7 to 47.9 million tries a second on SegWit PQSB and
+holds about 8.6 of the 10 cores. The GPU is therefore 1.6 times the CPU here: on Apple silicon the SHA-256
+instructions carry most of the work, and Metal adds comparatively little. Level 80 is 52 s on the GPU and about 83 s
+on the CPU.
 
 ## What was not measured
 
-* No regtest node, no spend, no `verifier/`. The rates are the solver's, and every end-to-end figure above is an
+* No regtest node and no spend. The rates are the solver's alone, and every end-to-end figure above is an
   estimate from them.
 * No sweep of ranks a thread or tries a launch, which the M3 report did; the defaults were used.
 * No `search.metallib` path: there is no Xcode here, so the kernels are compiled at start.
