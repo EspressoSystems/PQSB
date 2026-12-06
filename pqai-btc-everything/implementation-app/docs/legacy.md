@@ -193,6 +193,9 @@ the search is the nonce search, as expected. Level 140 was not spent: its expect
 * A machine-checked proof of the selections and of the bound.
 * A search for the best settings at each level: the levels below 124 keep the sizes of 124 and only lengthen T.
 
+The secrets the search uses are in `lock.json`, written with mode 600. `new --encrypt` seals them under a passphrase,
+which every command that reads the file then asks for; [`vault.md`](vault.md) has the format.
+
 ## Spending
 
 Both transactions are nonstandard. The funding output is the whole script as a bare scriptPubKey: about 10,000 bytes,

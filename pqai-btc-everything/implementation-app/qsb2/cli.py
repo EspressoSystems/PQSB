@@ -28,7 +28,9 @@ the level's security. The legacy lock with four components is searched by the so
 without the SHA-256 instructions (search_cpu) is not used on a CPU that has them: Python's hashlib uses them, and the
 Python search is faster there.
 
-LOCK.json holds the secrets: it is written with mode 600 and must never be committed or shared. A lock is spent
+LOCK.json holds the secrets: it is written with mode 600 and must never be committed or shared. With --encrypt it is
+sealed under a passphrase: scrypt (128 MiB) and ChaCha20-Poly1305, the header authenticated with the data (qsb2/vault.py).
+The passphrase is asked for on a terminal, or taken from QSB2_PASSPHRASE, never from the command line. A lock is spent
 once: the tools refuse a second, different spend, which would show more openings.
 """
 import argparse
@@ -41,7 +43,7 @@ import re
 import sys
 import tempfile
 
-from . import check, ecc, estimates, legacy, legacy_four, legacy_four_solver, model, p2wsh, p2wsh_pins, predicate as pr, scan, solver
+from . import check, ecc, estimates, legacy, legacy_four, legacy_four_solver, model, p2wsh, p2wsh_pins, predicate as pr, scan, solver, vault
 from .script import hash160, parse, push_value
 from .tx import Tx, Input, parse_tx, script_of_address, p2wsh_address, dust, HRP
 
@@ -85,7 +87,7 @@ def _atomic_private_write(path, text):
 
 
 def _write_secret(path, d, new=True):
-    text = json.dumps(d, indent=1)
+    text = json.dumps(vault.sealed_for_write(path, d), indent=1)
     if not new:
         _atomic_private_write(path, text)
         return
@@ -125,7 +127,7 @@ def _sign_once(a, build):
     path = os.path.realpath(a.file)
     out = _spend_path(path)
     with _signing_lock(path):
-        with open(path) as f: d = json.load(f)
+        d = vault.read(path)
         if d.get('spent_by'):
             if d.get('spend_hex') and not os.path.lexists(out):
                 # The vault commit succeeded but publishing the output was interrupted.
@@ -237,6 +239,7 @@ def cmd_p2wsh_new(a):
     if a.test_limits and a.network == 'main': sys.exit('--test-limits gives almost no security: not on mainnet')
     _require_mainnet_verifier(a.network)
     lock = _p2wsh_lock(a.level, test=a.test_limits)
+    if a.encrypt: vault.remember(a.file, vault.passphrase_new(a.file))
     _write_secret(a.file, p2wsh_pins.to_json(lock, a.network))
     print(f'{a.file}: {lock.n} commitments, {lock.k} pinned positions, {len(lock.script):,} bytes, {lock.ops()} operations, limits {list(lock.D)}')
     print(f'fund once: {p2wsh_address(a.network, lock.script)}')
@@ -372,6 +375,7 @@ def cmd_legacy_new(a):
         sys.exit('custom Legacy lengths are for test networks only; use the standard lengths for this mainnet level')
     _require_mainnet_verifier(a.network)
     lock = _new_legacy(a)
+    if a.encrypt: vault.remember(a.file, vault.passphrase_new(a.file))
     _write_secret(a.file, _to_json(lock, a.network))
     print(f'{a.file}: {_describe(lock)}')
     print('The output to fund is the whole script as a bare scriptPubKey. Nonstandard: it goes to a miner directly.')
@@ -387,7 +391,7 @@ def parse_funding(raw, script):
 
 
 def cmd_legacy_fundtx(a):
-    d = json.load(open(a.file)); lock = _load_legacy(d)
+    d = vault.read(a.file); lock = _load_legacy(d)
     txid, n = a.input.split(':')
     if a.input_sats <= 0 or a.value <= 0 or a.fee < 0: sys.exit('--input-sats and --value are in sats, above 0, and --fee is not below 0')
     change = a.input_sats - a.value - a.fee
@@ -574,6 +578,8 @@ def main(argv=None):
     w = sub.add_parser('p2wsh').add_subparsers(dest='sub', required=True)
     s = w.add_parser('new'); s.add_argument('file'); s.add_argument('--network', default='main', choices=sorted(HRP))
     s.add_argument('--test-limits', action='store_true', help='every position at 59 bytes: for tests only')
+    s.add_argument('--encrypt', action='store_true',
+                   help='seal the secrets with a passphrase: asked for twice, or QSB2_PASSPHRASE')
     s.add_argument('--level', choices=P2WSH_LEVELS, default='80',
                    help='the forger\'s bound, in bits (see the README)')
     s = w.add_parser('spend'); s.add_argument('file'); s.add_argument('--outpoint', required=True)
@@ -590,6 +596,8 @@ def main(argv=None):
     s = l.add_parser('new'); s.add_argument('file'); s.add_argument('--D', type=int, nargs='+')
     s.add_argument('--level', choices=LEGACY_LEVELS, default='124', help='the legacy lock with four components at this level (README)')
     s.add_argument('--network', default='main', choices=sorted(HRP))
+    s.add_argument('--encrypt', action='store_true',
+                   help='seal the secrets with a passphrase: asked for twice, or QSB2_PASSPHRASE')
     s = l.add_parser('fundtx'); s.add_argument('file'); s.add_argument('--input', required=True)
     s.add_argument('--input-sats', type=int, required=True); s.add_argument('--value', type=int, required=True)
     s.add_argument('--change', required=True); s.add_argument('--fee', type=int, required=True)
@@ -613,4 +621,7 @@ def main(argv=None):
              ('legacy', 'new'): cmd_legacy_new, ('legacy', 'fundtx'): cmd_legacy_fundtx, ('legacy', 'spend'): cmd_legacy_spend,
              ('legacy', 'demo'): cmd_legacy_demo, ('legacy', 'rate'): cmd_legacy_rate,
              ('scan', None): scan.cmd_scan}
-    return table[(a.cmd, getattr(a, 'sub', None))](a)
+    try:
+        return table[(a.cmd, getattr(a, 'sub', None))](a)
+    except vault.VaultError as exc:                  # a sealed file and no passphrase, a wrong one, or a changed file
+        sys.exit(str(exc))
