@@ -109,6 +109,9 @@ The 2N windows around ±s_j must be pairwise apart, so that a position has at mo
 secret order, and draws it within its cell: neighbours stay more than 2L apart, and each scalar has more than 2^200
 values of its own. `check_setup` tests the rule on every lock. The ordinary key is drawn fresh for each lock.
 
+`lock.json` holds these secrets, written with mode 600. `new --encrypt` seals them under a passphrase, which every
+command that reads the file then asks for; [`vault.md`](vault.md) has the format.
+
 ## Signing
 
 * **The figure, at level 80.** θ = (90)_10 · p_58^4 · p_59^6 with p_D the chance of exactly D bytes: 1 / θ = 2^37.89 tries.

@@ -37,7 +37,8 @@ Computation costs are separate from Bitcoin transaction fees.
 * Legacy PQSB's list selections have no clamp; that every accepted spend selects the disclosed entries is an
   argument, tried by the tests, not a proof.
 * A mistake in a script, in key generation, or in the handling of `lock.json` can lose the coins for good.
-* Secrets are stored in plaintext in this demo, so it should not be used to secure large sums.
+* Secrets are stored in plaintext unless `--encrypt` seals them, and the page does not ask for a passphrase (it reads
+  a sealed lock only with `QSB2_PASSPHRASE` set): it is not yet suitable for large sums.
 
 Run every step on regtest first, then lock a small amount.
 
@@ -91,6 +92,7 @@ Python 3.12 or later, with no packages. For the rest:
 solver/build.sh                           # the solver: the CPU build; with the SHA instructions (ARM, x86-64 with SHA-NI); on Apple silicon Metal; the GPU build where nvcc is found
 (cd verifier && cargo build --release)    # Bitcoin Core's consensus library, for the checks; needs Rust and a C++ compiler
 python3 tests/run.py                      # the quick tests, about a minute
+python3 tests/vault.py                    # the sealed lock file: the RFC 8439 vectors, tampering, a spend
 python3 -m qsb2 count                     # every lock: bytes, operations, figures, times
 python3 -m qsb2 legacy rate               # the legacy search's rates on this machine, and the time to sign each level
 python3 -m qsb2 p2wsh rate                # the SegWit search's rate on this machine, and the time to sign each level
@@ -148,7 +150,11 @@ Levels up to 124 take minutes in Python or with a CPU build that has the SHA ins
 build.
 
 **Secrets and one use.** `lock.json` holds the secrets. It is written with mode 600; never commit it or send it. A
-lock is spent once. The tools refuse a second, different spend, which would show more openings.
+lock is spent once. The tools refuse a second, different spend, which would show more openings. `new --encrypt` seals
+the file under a passphrase, which every later command asks for on the terminal (or reads from `QSB2_PASSPHRASE`):
+scrypt at 128 MiB, then ChaCha20-Poly1305 with the header authenticated, so a changed byte anywhere fails instead of
+decrypting. `/docs/vault.md` has the format. A plaintext `lock.json` is read exactly as before; during a search the
+solver's job file holds the secrets it needs, in `LOCK.json.jobs`, for the length of the search.
 
 ## Explorer
 
@@ -197,8 +203,8 @@ publish the page; `python3 tests/scan.py` tests it (end to end on regtest with `
 | `solver/` | the search kernels: CUDA and CPU builds of one source, and a Metal build for Apple silicon (`search.metal`) |
 | `verifier/` | a Rust check through libbitcoinconsensus |
 | `mainnet/` | the fundings and the spends on mainnet, of both modes, as hex |
-| `docs/` | [`pins.md`](docs/pins.md), [`p2wsh.md`](docs/p2wsh.md), [`legacy.md`](docs/legacy.md), [`security.md`](docs/security.md), [`mainnet.md`](docs/mainnet.md) |
-| `tests/run.py`, `tests/pins.py`, `tests/scan.py`, `tests/once.py` | the tests; `tests/scan.py` is the explorer's, `tests/once.py` those of a lock spent once |
+| `docs/` | [`pins.md`](docs/pins.md), [`p2wsh.md`](docs/p2wsh.md), [`legacy.md`](docs/legacy.md), [`vault.md`](docs/vault.md), [`security.md`](docs/security.md), [`mainnet.md`](docs/mainnet.md) |
+| `tests/run.py`, `tests/pins.py`, `tests/scan.py`, `tests/once.py`, `tests/vault.py` | the tests; `tests/scan.py` is the explorer's, `tests/once.py` those of a lock spent once, `tests/vault.py` the sealed file's |
 
 ## Terms
 
