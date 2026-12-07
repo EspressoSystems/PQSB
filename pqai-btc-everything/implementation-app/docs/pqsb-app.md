@@ -131,6 +131,14 @@ unless `--output N` names the output to spend; `p2wsh spend` takes the output na
 the output that is spent is the vault's level, unchanged. A deposit address paid twice is refused as before: its key is
 an ordinary one, and the coins stay yours.
 
+**Separate payments to the same SegWit vault address.** Use a fresh vault address for every payment. Bitcoin can
+confirm another payment to the same address even after the vault's first spend confirms. If the repeat payment is
+still unconfirmed and the sender's wallet can replace it, the sender may be able to redirect it to a fresh vault.
+When specifying replacement outputs explicitly in Bitcoin Core, include every intended recipient and amount. Verify
+that the corrected payment confirms at the fresh address before building its PQSB spend. Once the repeat payment
+confirms at the used address, the sender cannot redirect it by replacing the transaction, and PQSB does not
+support spending the repeat payment with that lock. Do not restore an old lock to try again: that would reuse the one-time secrets.
+
 On mainnet, step 2 of Legacy PQSB says what the two transactions cost: the funding transaction and the spend, with
 their sizes at the vault's level and their fees at 2 sat/vB (about 20,154 and 3,500 sats at level 124), and the least
 deposit that covers the funding's fee and the 10,000 sats the vault must hold (30,154 sats at that rate).
