@@ -88,6 +88,8 @@ def parseTx (raw : ByteArray) : Option Tx := do
         witRev := item :: witRev
       let inp := inputs[idx]!
       inputs := inputs.set! idx { inp with witness := witRev.reverse }
+    -- BIP 144: reject SegWit marker/flag when every input has an empty witness
+    if inputs.all (fun inp => inp.witness.isEmpty) then none
 
   let locktime ← readU32LE raw off
   off := off + 4

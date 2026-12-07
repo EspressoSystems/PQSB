@@ -294,6 +294,14 @@ private def parsePushes (script : ByteArray) : Option (Array ByteArray) := Id.ru
       if i + len > script.size then return none
       items := items.push (script.extract i (i + len))
       i := i + len
+    else if op == 0x4e then
+      if i + 4 > script.size then return none
+      let len := (script[i]!).toNat + ((script[i + 1]!).toNat <<< 8) +
+                 ((script[i + 2]!).toNat <<< 16) + ((script[i + 3]!).toNat <<< 24)
+      i := i + 4
+      if len > script.size - i then return none
+      items := items.push (script.extract i (i + len))
+      i := i + len
     else if op == 0x4f then
       items := items.push (ByteArray.mk #[0x81])
     else if 0x51 ≤ op && op ≤ 0x60 then
@@ -429,8 +437,49 @@ private def mkCryptoOps (tx : Tx) (inputIndex : Nat) (amount : UInt64) : PQSB.Sc
     signatureHash tx inputIndex amount isWit sc ht
   ecdsaVerify := ecdsaVerify
 
-private def isP2WSH (spk : ByteArray) : Bool :=
-  spk.size == 34 && spk[0]! == 0x00 && spk[1]! == 0x20
+private def isWitnessProgram (spk : ByteArray) : Option (Nat × ByteArray) :=
+  if spk.size < 4 || spk.size > 42 then none
+  else
+    let b0 := spk[0]!
+    let verOpt : Option Nat :=
+      if b0 == 0x00 then some 0
+      else if 0x51 ≤ b0 && b0 ≤ 0x60 then some (b0.toNat - 0x50)
+      else none
+    match verOpt with
+    | none => none
+    | some ver =>
+      let progLen := spk[1]!.toNat
+      if progLen + 2 == spk.size then
+        some (ver, spk.extract 2 spk.size)
+      else none
+
+private def evalWitnessProgram (ops : PQSB.Script.CryptoOps) (ver : Nat) (prog : ByteArray)
+    (witness : List ByteArray) : Bool :=
+  if ver == 0 then
+    if prog.size == 20 then
+      -- P2WPKH: witness must be [sig, pub], both ≤ MAX_PUSH
+      match witness with
+      | [sig, pub] =>
+        if sig.size > PQSB.Script.MAX_PUSH || pub.size > PQSB.Script.MAX_PUSH then false
+        else
+          let p2wpkhScript := ByteArray.mk #[0x76, 0xa9, 0x14] ++ prog ++ ByteArray.mk #[0x88, 0xac]
+          PQSB.Script.evalSegwitV0 ops p2wpkhScript [pub, sig]
+      | _ => false
+    else if prog.size == 32 then
+      -- P2WSH
+      if witness.isEmpty then false
+      else
+        let witScript := witness.getLast!
+        let witArgs := witness.dropLast
+        if sha256 witScript != prog then false
+        else if witScript.size > PQSB.Script.MAX_SCRIPT then false
+        else if witArgs.any (fun item => item.size > PQSB.Script.MAX_PUSH) then false
+        else PQSB.Script.evalSegwitV0 ops witScript witArgs.reverse
+    else
+      false
+  else
+    -- Pre-Taproot (VERIFY_ALL_PRE_TAPROOT): witness v1..v16 are anyone-can-spend
+    true
 
 private def isP2SH (spk : ByteArray) : Bool :=
   spk.size == 23 && spk[0]! == 0xa9 && spk[1]! == 0x14 && spk[22]! == 0x87
@@ -440,38 +489,33 @@ private def evalSpendRecord (spk : ByteArray) (amount : UInt64) (tx : Tx) (input
   else
     let inp := tx.inputs[inputIndex]!
     let ops := mkCryptoOps tx inputIndex amount
-    if isP2WSH spk then
+    match isWitnessProgram spk with
+    | some (ver, prog) =>
       if inp.scriptSig.size != 0 then false
-      else if inp.witness.isEmpty then false
-      else
-        let witScript := inp.witness.getLast!
-        let witArgs := inp.witness.dropLast
-        if sha256 witScript != spk.extract 2 34 then false
-        else if witScript.size > PQSB.Script.MAX_SCRIPT then false
-        else if witArgs.any (fun item => item.size > PQSB.Script.MAX_PUSH) then false
-        else PQSB.Script.evalSegwitV0 ops witScript witArgs.reverse
-    else if isP2SH spk then
-      if !PQSB.Script.evalLegacySpend ops inp.scriptSig spk then false
-      else match parsePushes inp.scriptSig with
-        | none => false
-        | some pushes =>
-          if pushes.isEmpty then false
-          else
-            let redeem := pushes[pushes.size - 1]!
-            let stTail := (pushes.toList.dropLast).reverse
-            if isP2WSH redeem then
-              if inp.witness.isEmpty then false
-              else
-                let witScript := inp.witness.getLast!
-                let witArgs := inp.witness.dropLast
-                if sha256 witScript != redeem.extract 2 34 then false
-                else if witScript.size > PQSB.Script.MAX_SCRIPT then false
-                else if witArgs.any (fun item => item.size > PQSB.Script.MAX_PUSH) then false
-                else PQSB.Script.evalSegwitV0 ops witScript witArgs.reverse
+      else evalWitnessProgram ops ver prog inp.witness
+    | none =>
+      if isP2SH spk then
+        if !PQSB.Script.evalLegacySpend ops inp.scriptSig spk then false
+        else match parsePushes inp.scriptSig with
+          | none => false
+          | some pushes =>
+            if pushes.isEmpty then false
             else
-              PQSB.Script.evalLegacyScript ops redeem stTail
-    else
-      PQSB.Script.evalLegacySpend ops inp.scriptSig spk
+              let redeem := pushes[pushes.size - 1]!
+              let stTail := (pushes.toList.dropLast).reverse
+              match isWitnessProgram redeem with
+              | some (ver, prog) =>
+                -- SCRIPT_ERR_WITNESS_MALLEATED_P2SH: scriptSig must be the exact minimal push of redeem
+                if inp.scriptSig != PQSB.Script.encodePush redeem then false
+                else evalWitnessProgram ops ver prog inp.witness
+              | none =>
+                -- SCRIPT_ERR_WITNESS_UNEXPECTED
+                if !inp.witness.isEmpty then false
+                else PQSB.Script.evalLegacyScript ops redeem stTail
+      else
+        -- Bare Legacy: SCRIPT_ERR_WITNESS_UNEXPECTED
+        if !inp.witness.isEmpty then false
+        else PQSB.Script.evalLegacySpend ops inp.scriptSig spk
 
 private def runBatch : IO UInt32 := do
   let stdin ← IO.getStdin
@@ -485,15 +529,18 @@ private def runBatch : IO UInt32 := do
       else
         let spkOpt := fromHex parts[0]!
         let amtOpt := parts[1]!.toNat?
-        let txOpt := (fromHex parts[2]!).bind parseTx
+        let txBytesOpt := fromHex parts[2]!
         let idxOpt := parts[3]!.toNat?
-        match spkOpt, amtOpt, txOpt, idxOpt with
-        | some spk, some amt, some tx, some idx =>
+        match spkOpt, amtOpt, txBytesOpt, idxOpt with
+        | some spk, some amt, some txBytes, some idx =>
           if amt ≥ (1 <<< 64) then
             IO.println "?"
           else
-            let ok := evalSpendRecord spk amt.toUInt64 tx idx
-            IO.println (if ok then "1" else "0")
+            match parseTx txBytes with
+            | none => IO.println "0"
+            | some tx =>
+              let ok := evalSpendRecord spk amt.toUInt64 tx idx
+              IO.println (if ok then "1" else "0")
         | _, _, _, _ => IO.println "?"
     line ← stdin.getLine
   return 0
