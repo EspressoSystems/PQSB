@@ -5,6 +5,7 @@ import ScriptConformance.Tx
 import ScriptConformance.SigHash
 import PQSB.Script.Core
 import PQSB.Script.SegwitBytecode
+import PQSB.Script.LegacyBytecode
 
 open ScriptConformance.Hex
 open ScriptConformance.Hash
@@ -549,11 +550,58 @@ private def runEmitSegwit : IO UInt32 := do
     line ← stdin.getLine
   return 0
 
+private def parseNatList (s : String) : Option (Array Nat) :=
+  (s.splitOn ",").foldl (fun acc x => acc.bind fun a => x.toNat?.map a.push) (some #[])
+
+private def parseHexList (s : String) : Option (Array ByteArray) :=
+  if s == "-" then some #[]
+  else (s.splitOn ",").foldl (fun acc x => acc.bind fun a => (fromHex x).map a.push) (some #[])
+
+/-- One line per lock: `D0,D1,D2,D3 t1,t2,t3 K N0,N1,N2,N3 pub scalarComs auxComs dummySigs`,
+with the scalar commitments of the four lists concatenated in order. -/
+private def runEmitLegacy : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let mut line ← stdin.getLine
+  while !line.isEmpty do
+    let trimmed := line.trimAscii.toString
+    if !trimmed.isEmpty then
+      let parts := (trimmed.splitOn " ").filter (fun s => !s.isEmpty)
+      if parts.length != 8 then
+        IO.eprintln s!"emit-legacy: expected 8 fields, got {parts.length}"
+        return 1
+      let some ds := parseNatList parts[0]! | do IO.eprintln "bad D"; return 1
+      let some ts := parseNatList parts[1]! | do IO.eprintln "bad t"; return 1
+      let some k := parts[2]!.toNat? | do IO.eprintln "bad K"; return 1
+      let some ns := parseNatList parts[3]! | do IO.eprintln "bad Ns"; return 1
+      let some pub := fromHex parts[4]! | do IO.eprintln "bad pub"; return 1
+      let some scalars := parseHexList parts[5]! | do IO.eprintln "bad scalar commitments"; return 1
+      let some auxs := parseHexList parts[6]! | do IO.eprintln "bad aux commitments"; return 1
+      let some dummies := parseHexList parts[7]! | do IO.eprintln "bad dummy signatures"; return 1
+      if ds.size != 4 || ts.size != 3 || ns.size != 4 || auxs.size != k || dummies.size != k ||
+          scalars.size != ns.foldl (· + ·) 0 then
+        IO.eprintln "emit-legacy: count mismatch"
+        return 1
+      let nsF : Fin 4 → Nat := fun i => ns[i.val]!
+      let offset (i : Fin 4) : Nat := ((List.finRange 4).filter (· < i)).foldl (fun a m => a + nsF m) 0
+      let params : PQSB.Script.LegacyParams := {
+        D := fun i => ds[i.val]!
+        t := fun j => ts[j.val]!
+        K := k
+        Ns := nsF
+        scalarCom := fun i j => scalars[offset i + j.val]!
+        auxCom := fun e => auxs[e.val]!
+        dummySig := fun e => dummies[e.val]!
+        pub := pub }
+      IO.println (toHex (PQSB.Script.legacyFourScript params))
+    line ← stdin.getLine
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--self-test"] => runSelfTest
   | ["--batch"] => runBatch
   | ["--emit-segwit"] => runEmitSegwit
+  | ["--emit-legacy"] => runEmitLegacy
   | _ =>
-    IO.eprintln "Usage: pqsb-script-check [--self-test | --batch | --emit-segwit]"
+    IO.eprintln "Usage: pqsb-script-check [--self-test | --batch | --emit-segwit | --emit-legacy]"
     return 1

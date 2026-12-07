@@ -20,7 +20,7 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_ROOT = os.path.dirname(os.path.dirname(APP_DIR))
 sys.path.insert(0, APP_DIR)
 
-from qsb2 import ecc, model, p2wsh_pins  # noqa: E402
+from qsb2 import ecc, legacy, legacy_four, model, p2wsh_pins  # noqa: E402
 from qsb2.script import (  # noqa: E402
     OP_0,
     OP_1,
@@ -529,6 +529,103 @@ def check_emit_segwit(lean_bin):
     return len(cases)
 
 
+def _bare_legacy_lock(D, t, pub, scoms, coms):
+    """A legacy_four.Lock over given commitments, built without its secrets: `_layout` reads only these fields."""
+    lock = object.__new__(legacy_four.Lock)
+    lock.D, lock.t = tuple(D), tuple(t)
+    lock.scoms = [list(v) for v in scoms]
+    lock.Ns = tuple(len(v) for v in scoms)
+    lock.coms = list(coms)
+    lock.K = len(coms)
+    lock.J = legacy.dummy_signatures(lock.K)
+    lock.pub = pub
+    lock.build()
+    return lock
+
+
+def _mainnet_legacy_lock():
+    """The lock of mainnet/legacy-124-1, with every literal read back from its funding scriptPubKey."""
+    with open(os.path.join(MAINNET_DIR, "legacy-124-1-funding.hex")) as f:
+        ftx = parse_tx(bytes.fromhex(f.read().strip()))
+    with open(os.path.join(MAINNET_DIR, "legacy-124-1-spend.hex")) as f:
+        stx = parse_tx(bytes.fromhex(f.read().strip()))
+    script = ftx.outputs[stx.inputs[0].vout][1]
+    D, t, K, Ns = legacy_four.LEVELS[124]
+    pushes = [pv for o, pv in ((o, push_value(o, it)) for o, it in parse_script(script))
+              if pv is not None and 0x01 <= o <= 0x4b and len(pv) in (9, 20, 33)]
+    pub, rest = pushes[0], pushes[1:]
+    assert len(pub) == 33 and len(rest) == sum(Ns) + 2 * K
+    scoms = [None] * 4
+    at = 0
+    for i in (0, 3, 2, 1):
+        scoms[i] = list(reversed(rest[at:at + Ns[i]])); at += Ns[i]
+    pairs = rest[at:]
+    dummies = list(reversed(pairs[0::2])); coms = list(reversed(pairs[1::2]))
+    assert all(len(c) == 20 for v in scoms for c in v) and all(len(c) == 20 for c in coms)
+    assert dummies == legacy.dummy_signatures(K)
+    return _bare_legacy_lock(D, t, pub, scoms, coms), script
+
+
+def check_emit_legacy(lean_bin):
+    """Verify PQSB.Script.legacyFourScript == qsb2/legacy_four.py:Lock._layout byte-for-byte."""
+    pub = b"\x02" + b"\x11" * 32
+    cases = []
+
+    def fresh(label, D, t, K, Ns):
+        scoms = [[hashlib.sha256(f"scom-{label}-{i}-{j}".encode()).digest()[:20] for j in range(n)]
+                 for i, n in enumerate(Ns)]
+        coms = [hashlib.sha256(f"com-{label}-{e}".encode()).digest()[:20] for e in range(K)]
+        cases.append((label, _bare_legacy_lock(D, t, pub, scoms, coms), None))
+
+    # 1. All legacy_four.LEVELS (92, 100, 108, 116, 124, 132, 140)
+    for lvl, (D, t, K, Ns) in sorted(legacy_four.LEVELS.items()):
+        fresh(f"LEVELS[{lvl}]", D, t, K, Ns)
+
+    # 2. Paper-only parameterizations (PQSB/Resources.lean legacy_script_sizes, Appendix E)
+    fresh("paper-132-alt K=220", (56, 56, 56, 55), (3, 4, 5), 220, (30, 30, 20, 50))
+    fresh("paper-124 K=157", (56, 56, 56, 56), (4, 4, 4), 157, (18, 20, 21, 21))
+    fresh("paper-124 K=110", (56, 56, 56, 56), (4, 4, 4), 110, (13, 13, 14, 14))
+
+    # 3. Archived mainnet/legacy-124-1
+    lock, raw = _mainnet_legacy_lock()
+    cases.append(("mainnet/legacy-124-1", lock, raw))
+
+    # 4. Small shapes: the smallest lists, and unequal t
+    fresh("edge-min", (9, 9, 9, 9), (1, 1, 1), 3, (1, 1, 1, 1))
+    fresh("edge-toy", (9, 9, 9, 9), (1, 1, 1), 4, (2, 2, 2, 2))
+    fresh("edge-t", (56, 55, 57, 56), (2, 1, 3), 9, (3, 1, 2, 4))
+
+    lines = []
+    for _, lock, _ in cases:
+        fields = [",".join(str(x) for x in lock.D), ",".join(str(x) for x in lock.t), str(lock.K),
+                  ",".join(str(x) for x in lock.Ns), lock.pub.hex(),
+                  ",".join(c.hex() for v in lock.scoms for c in v),
+                  ",".join(c.hex() for c in lock.coms), ",".join(j.hex() for j in lock.J)]
+        lines.append(" ".join(fields))
+
+    proc = subprocess.run(
+        [lean_bin, "--emit-legacy"],
+        input="\n".join(lines) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        shell=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"pqsb-script-check --emit-legacy failed ({proc.returncode}): {proc.stderr}")
+    out_lines = proc.stdout.splitlines()
+    if len(out_lines) != len(cases):
+        raise RuntimeError(f"--emit-legacy line count mismatch: expected {len(cases)}, got {len(out_lines)}")
+
+    for (label, lock, expected_raw), lean_hex in zip(cases, out_lines):
+        lean_bytes = bytes.fromhex(lean_hex)
+        if lean_bytes != lock.script:
+            raise AssertionError(f"legacyFourScript != Lock._layout for {label}")
+        if expected_raw is not None and lean_bytes != expected_raw:
+            raise AssertionError(f"legacyFourScript != mainnet scriptPubKey for {label}")
+    return len(cases)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Fail-closed PQSB Lean 4 Script conformance harness")
     ap.add_argument("--verify-vectors-only", action="store_true",
@@ -566,6 +663,9 @@ def main():
     # Full differential mode (post-Core merge)
     emit_count = check_emit_segwit(lean_bin)
     print(f"[ok] segwitPinScript == qsb2/p2wsh_pins.py:script_of byte-for-byte on all {emit_count} lock configs")
+
+    legacy_count = check_emit_legacy(lean_bin)
+    print(f"[ok] legacyFourScript == qsb2/legacy_four.py:Lock._layout byte-for-byte on all {legacy_count} lock configs")
 
     lean_res = run_verifier_batch(lean_bin, ["--batch"], [(v[0], v[1], v[2], v[3], v[4]) for v in vectors])
     mismatches = []
