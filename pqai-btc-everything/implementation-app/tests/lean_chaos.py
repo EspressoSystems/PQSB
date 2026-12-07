@@ -1,0 +1,1691 @@
+#!/usr/bin/env python3
+"""Adversarial differential fuzzing & mutation-testing suite for PQSB Lean 4 Bitcoin Script.
+
+Attacks `PQSB/Script/Core.lean`, `PQSB/Script/SegwitBytecode.lean`, and
+`ScriptConformance/` (`pqsb-script-check`) against Bitcoin Core's `bitcoinconsensus`
+(`qsb_verify`, `VERIFY_ALL_PRE_TAPROOT`), covering:
+  1. Pubkey encoding attacks (compressed, uncompressed, 0x06/0x07 hybrid valid & wrong parity,
+     off-curve, x>=p / y>=p, infinity, 20B/32B hashes, 0x30 fake DER pubkeys, empty) across
+     OP_CHECKSIG, OP_CHECKSIG OP_NOT, OP_CHECKSIGVERIFY, OP_CHECKMULTISIG[VERIFY] in SegWit & Legacy.
+  2. DER & ECDSA boundary attacks (r=0, r=q, r=q+1, 34B r=2^264, 73B/74B boundary, s=0, s=q,
+     high-S, non-minimal padding, negative high-bit, truncated/wrong-len/trailing DER, empty sig,
+     NULLFAIL-off vs DERSIG-on abort-vs-false).
+  3. Full 256-byte SignatureHash attacks (all 256 bytes 0x00..0xff in BIP 143 & Legacy, multi-in/out,
+     Legacy SIGHASH_SINGLE uint256::ONE bug for 0x03/0x23/0x83/0xe3, multiple OP_CODESEPARATORs).
+  4. Legacy FindAndDelete & OP_CHECKMULTISIG[VERIFY] attacks (1B empty-sig deleting OP_0 via
+     consensus-observable non-strict-DER oracle, 9B dummy sig, full DER sig, inside-push non-deletion,
+     NULLDUMMY, nk=0/20/21, ns>nk, nOpCount 201 vs 202 with +nk).
+  5. CScriptNum & stack/push/script limit attacks (non-minimal <=4B, 5B arithmetic overflow into
+     castToBool vs decodeNum, 5B negative zero 0x0000000080, negative/OOB OP_PICK/OP_ROLL,
+     main+alt stack 1000 vs 1001, push 520 vs 521, script 10000 vs 10001).
+  6. Control-flow & disabled-opcode attacks (all 15 disabled opcodes + OP_VERIF/VERNOTIF in
+     unexecuted OP_IF branches, OP_RESERVED/VER/RETURN executed vs unexecuted, unbalanced IF/ELSE/ENDIF,
+     unexecuted nOpCount).
+  7. SegWit PQSB mainnet/pins-88-1 witness tampering (duplicate/negative/OOB/non-minimal 2B..5B indices,
+     pinned & unpinned swaps, CLEANSTACK violations, bit flips in T_i/H_i/tag_i/sig_ord, 20B hash &
+     0x30 DER pubkey substitutions, 65B 0x06/0x07 hybrid key conversions).
+  8. Bare-Legacy non-push-only scriptSig & BIP 141/144/P2SH wrapper regressions (OP_1 OP_DUP, OP_ADD,
+     OP_CODESEPARATOR reset, altstack reset, 150+150 nOpCount reset, WITNESS_UNEXPECTED, P2WPKH,
+     wrong-length v0, malleated v1..16, all-zero/neg-zero witness program CastToBool, P2SH-P2WSH
+     WITNESS_MALLEATED_P2SH, P2SH OP_PUSHDATA4, BIP 144 superfluous witness marker, malformed tx bytes).
+  9. Deterministic seeded randomized differential fuzzer (250+ generated VM & signature/multisig cases;
+     excludes only unmodeled 0xb1/0xb2 CLTV/CSV unused by PQSB locks).
+ 10. Mutation-testing harness strictly inside `tempfile.TemporaryDirectory()` (zero workspace pollution):
+     copies `pqsb-lean/PQSB/Script/SegwitBytecode.lean`, applies 10 targeted single-point source
+     mutations, evaluates the mutated emitter definitions, and verifies 10/10 kills on both
+     emitter byte-equality conformance and live spend verification.
+"""
+import argparse
+import hashlib
+import os
+import random
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_ROOT = os.path.dirname(os.path.dirname(APP_DIR))
+sys.path.insert(0, APP_DIR)
+
+from qsb2 import ecc, p2wsh_pins  # noqa: E402
+from qsb2.script import (  # noqa: E402
+    MAX_PUSH,
+    MAX_SCRIPT,
+    OP_0,
+    OP_1,
+    OP_2DROP,
+    OP_2DUP,
+    OP_2SWAP,
+    OP_3DUP,
+    OP_ADD,
+    OP_CHECKMULTISIG,
+    OP_CHECKMULTISIGVERIFY,
+    OP_CHECKSIG,
+    OP_CHECKSIGVERIFY,
+    OP_CODESEPARATOR,
+    OP_DEPTH,
+    OP_DROP,
+    OP_DUP,
+    OP_EQUALVERIFY,
+    OP_HASH160,
+    OP_MIN,
+    OP_OVER,
+    OP_PICK,
+    OP_RIPEMD160,
+    OP_ROLL,
+    OP_ROT,
+    OP_SHA1,
+    OP_SHA256,
+    OP_SIZE,
+    OP_SWAP,
+    OP_TUCK,
+    encode_num,
+    num,
+    parse as parse_script,
+    push,
+    push_value,
+    sha256d,
+    strip_separators,
+)
+from qsb2.tx import Input, Tx, parse_tx, varint  # noqa: E402
+
+# Additional opcodes not exported by qsb2.script
+OP_PUSHDATA1 = 0x4C
+OP_PUSHDATA2 = 0x4D
+OP_PUSHDATA4 = 0x4E
+OP_1NEGATE = 0x4F
+OP_RESERVED = 0x50
+OP_2 = 0x52
+OP_3 = 0x53
+OP_4 = 0x54
+OP_NOP = 0x61
+OP_VER = 0x62
+OP_IF = 0x63
+OP_NOTIF = 0x64
+OP_VERIF = 0x65
+OP_VERNOTIF = 0x66
+OP_ELSE = 0x67
+OP_ENDIF = 0x68
+OP_VERIFY = 0x69
+OP_RETURN = 0x6A
+OP_TOALTSTACK = 0x6B
+OP_FROMALTSTACK = 0x6C
+OP_2OVER = 0x70
+OP_2ROT = 0x71
+OP_IFDUP = 0x73
+OP_NIP = 0x77
+OP_CAT = 0x7E
+OP_SUBSTR = 0x7F
+OP_LEFT = 0x80
+OP_RIGHT = 0x81
+OP_INVERT = 0x83
+OP_AND = 0x84
+OP_OR = 0x85
+OP_XOR = 0x86
+OP_EQUAL = 0x87
+OP_RESERVED1 = 0x89
+OP_RESERVED2 = 0x8A
+OP_1ADD = 0x8B
+OP_1SUB = 0x8C
+OP_2MUL = 0x8D
+OP_2DIV = 0x8E
+OP_NEGATE = 0x8F
+OP_ABS = 0x90
+OP_NOT = 0x91
+OP_0NOTEQUAL = 0x92
+OP_SUB = 0x94
+OP_MUL = 0x95
+OP_DIV = 0x96
+OP_MOD = 0x97
+OP_LSHIFT = 0x98
+OP_RSHIFT = 0x99
+OP_BOOLAND = 0x9A
+OP_BOOLOR = 0x9B
+OP_NUMEQUAL = 0x9C
+OP_NUMEQUALVERIFY = 0x9D
+OP_NUMNOTEQUAL = 0x9E
+OP_LESSTHAN = 0x9F
+OP_GREATERTHAN = 0xA0
+OP_LESSTHANOREQUAL = 0xA1
+OP_GREATERTHANOREQUAL = 0xA2
+OP_MAX = 0xA4
+OP_WITHIN = 0xA5
+OP_HASH256 = 0xAA
+OP_NOP1 = 0xB0
+OP_NOP4 = 0xB3
+OP_NOP10 = 0xB9
+
+DISABLED_OPCODES = [
+    ("OP_CAT", OP_CAT),
+    ("OP_SUBSTR", OP_SUBSTR),
+    ("OP_LEFT", OP_LEFT),
+    ("OP_RIGHT", OP_RIGHT),
+    ("OP_INVERT", OP_INVERT),
+    ("OP_AND", OP_AND),
+    ("OP_OR", OP_OR),
+    ("OP_XOR", OP_XOR),
+    ("OP_2MUL", OP_2MUL),
+    ("OP_2DIV", OP_2DIV),
+    ("OP_MUL", OP_MUL),
+    ("OP_DIV", OP_DIV),
+    ("OP_MOD", OP_MOD),
+    ("OP_LSHIFT", OP_LSHIFT),
+    ("OP_RSHIFT", OP_RSHIFT),
+]
+
+DEFAULT_QSB_VERIFY = os.path.join(APP_DIR, "verifier", "target", "release", "qsb_verify")
+MAIN_WORKTREE_QSB_VERIFY = (
+    "/Users/samuelreed/git/forks/PQSB/pqai-btc-everything/implementation-app/verifier/target/release/qsb_verify"
+)
+DEFAULT_LEAN_BIN = os.path.join(REPO_ROOT, "pqsb-lean", ".lake", "build", "bin", "pqsb-script-check")
+SEGWIT_BYTECODE_LEAN = os.path.join(REPO_ROOT, "pqsb-lean", "PQSB", "Script", "SegwitBytecode.lean")
+MAINNET_DIR = os.path.join(APP_DIR, "mainnet")
+
+_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed binary resolution & subprocess execution
+# ---------------------------------------------------------------------------
+
+
+def resolve_qsb_verify(explicit=None):
+    if explicit:
+        if os.path.isfile(explicit) and os.access(explicit, os.X_OK):
+            return explicit
+        raise RuntimeError(f"qsb_verify not executable at {explicit}")
+    for cand in (DEFAULT_QSB_VERIFY, MAIN_WORKTREE_QSB_VERIFY):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    raise RuntimeError(f"qsb_verify not found/executable at {DEFAULT_QSB_VERIFY} or {MAIN_WORKTREE_QSB_VERIFY}")
+
+
+def resolve_lean_bin(explicit=None):
+    path = explicit or DEFAULT_LEAN_BIN
+    if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+        raise RuntimeError(f"pqsb-script-check not found/executable at {path}")
+    return path
+
+
+def validate_spend_record(spk_hex, amount_sat, tx_hex, input_index):
+    """Strict fail-closed validation of spend-record fields."""
+    if not isinstance(spk_hex, str) or len(spk_hex) == 0 or len(spk_hex) % 2 != 0 or not _HEX_RE.match(spk_hex):
+        raise ValueError(f"invalid scriptPubKey hex: {spk_hex!r}")
+    if not isinstance(tx_hex, str) or len(tx_hex) == 0 or len(tx_hex) % 2 != 0 or not _HEX_RE.match(tx_hex):
+        raise ValueError(f"invalid tx hex: {tx_hex!r}")
+    if isinstance(amount_sat, bool) or not isinstance(amount_sat, int) or amount_sat < 0 or amount_sat >= (1 << 64):
+        raise ValueError(f"invalid amount_sat: {amount_sat!r}")
+    if isinstance(input_index, bool) or not isinstance(input_index, int) or input_index < 0:
+        raise ValueError(f"invalid input_index: {input_index!r}")
+    return f"{spk_hex} {amount_sat} {tx_hex} {input_index}"
+
+
+def run_verifier_batch(bin_path, args, records, timeout=90):
+    """Execute batch verifier fail-closed (shell=False, strict line count & '0'/'1' check)."""
+    if not (os.path.isfile(bin_path) and os.access(bin_path, os.X_OK)):
+        raise RuntimeError(f"verifier binary missing or not executable: {bin_path}")
+    if not records:
+        raise ValueError("run_verifier_batch called with empty record list")
+    lines = [validate_spend_record(spk, amt, tx, idx) for (_, spk, amt, tx, idx) in records]
+    payload = "\n".join(lines) + "\n"
+    proc = subprocess.run(
+        [bin_path, *args],
+        input=payload,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        shell=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"{bin_path} {' '.join(args)} exited with {proc.returncode}:\n"
+            f"stdout={proc.stdout[:500]!r}\nstderr={proc.stderr[:500]!r}"
+        )
+    out_lines = proc.stdout.splitlines()
+    if len(out_lines) != len(records):
+        raise RuntimeError(f"{bin_path} line count mismatch: expected {len(records)}, got {len(out_lines)}")
+    results = []
+    for i, tok in enumerate(out_lines):
+        if tok not in ("0", "1"):
+            raise RuntimeError(f"{bin_path} returned invalid token {tok!r} for vector {records[i][0]!r}")
+        results.append(tok == "1")
+    return results
+
+
+def test_fail_closed_runner():
+    """Self-test that the chaos runner fails closed on missing/crashing/'?'/truncated binaries & bad inputs."""
+    # 1. Missing binary
+    try:
+        run_verifier_batch("/nonexistent/pqsb_missing_bin", [], [("v", "51", 1, "00", 0)])
+        raise AssertionError("expected RuntimeError on missing binary")
+    except RuntimeError:
+        pass
+
+    # 2. Malformed spend-record fields
+    for bad in [
+        ("", 1, "00", 0),
+        ("51 ", 1, "00", 0),
+        ("51\n51", 1, "00", 0),
+        ("5", 1, "00", 0),
+        ("gg", 1, "00", 0),
+        ("51", -1, "00", 0),
+        ("51", 1 << 64, "00", 0),
+        ("51", True, "00", 0),
+        ("51", 1, "", 0),
+        ("51", 1, "00", -1),
+        ("51", 1, "00", False),
+    ]:
+        try:
+            validate_spend_record(*bad)
+            raise AssertionError(f"expected ValueError on {bad!r}")
+        except ValueError:
+            pass
+
+    # 3. '?' output, non-zero exit, and line-count mismatch inside tempfile.TemporaryDirectory()
+    sh_bin = shutil.which("sh") or "/bin/sh"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for idx, body in enumerate(["echo '?'", "exit 2", "true"]):
+            script_path = os.path.join(tmpdir, f"fake_{idx}.sh")
+            with open(script_path, "w") as f:
+                f.write(f"#!{sh_bin}\n{body}\n")
+            os.chmod(script_path, 0o755)
+            try:
+                run_verifier_batch(script_path, [], [("v", "51", 1, "00", 0)], timeout=5)
+                raise AssertionError(f"expected RuntimeError on fake script {body!r}")
+            except RuntimeError:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Consensus sighash & transaction builders (test-vector synthesis only)
+# ---------------------------------------------------------------------------
+
+
+def full_bip143_digest(tx, index, script_code, amount, hash_type):
+    base_type = hash_type & 0x1F
+    anyone_can_pay = (hash_type & 0x80) != 0
+    zero32 = b"\x00" * 32
+    hash_prevouts = zero32 if anyone_can_pay else sha256d(b"".join(x.outpoint() for x in tx.inputs))
+    hash_sequence = (
+        zero32
+        if (anyone_can_pay or base_type in (2, 3))
+        else sha256d(b"".join(struct.pack("<I", x.sequence) for x in tx.inputs))
+    )
+    if base_type not in (2, 3):
+        hash_outputs = sha256d(tx.outputs_bytes())
+    elif base_type == 3 and index < len(tx.outputs):
+        v, spk = tx.outputs[index]
+        hash_outputs = sha256d(struct.pack("<q", v) + varint(len(spk)) + spk)
+    else:
+        hash_outputs = zero32
+    inp = tx.inputs[index]
+    pre = (
+        struct.pack("<i", tx.version)
+        + hash_prevouts
+        + hash_sequence
+        + inp.outpoint()
+        + varint(len(script_code))
+        + script_code
+        + struct.pack("<qI", amount, inp.sequence)
+        + hash_outputs
+        + struct.pack("<II", tx.locktime, hash_type)
+    )
+    return int.from_bytes(sha256d(pre), "big")
+
+
+def full_legacy_digest(tx, index, script_code, hash_type):
+    base_type = hash_type & 0x1F
+    anyone_can_pay = (hash_type & 0x80) != 0
+    if base_type == 3 and index >= len(tx.outputs):
+        return 1 << 248  # Bitcoin Core uint256::ONE = 0x01 || 0x00*31
+    buf = bytearray(struct.pack("<i", tx.version))
+    if anyone_can_pay:
+        buf += varint(1)
+        inp = tx.inputs[index]
+        buf += inp.outpoint() + varint(len(script_code)) + script_code + struct.pack("<I", inp.sequence)
+    else:
+        buf += varint(len(tx.inputs))
+        for k, inp in enumerate(tx.inputs):
+            code = script_code if k == index else b""
+            seq = 0 if (k != index and base_type in (2, 3)) else inp.sequence
+            buf += inp.outpoint() + varint(len(code)) + code + struct.pack("<I", seq)
+    if base_type == 2:
+        buf += varint(0)
+    elif base_type == 3:
+        buf += varint(index + 1)
+        for _ in range(index):
+            buf += struct.pack("<Q", 0xFFFFFFFFFFFFFFFF) + varint(0)
+        v, spk = tx.outputs[index]
+        buf += struct.pack("<q", v) + varint(len(spk)) + spk
+    else:
+        buf += varint(len(tx.outputs)) + tx.outputs_bytes()
+    buf += struct.pack("<II", tx.locktime, hash_type)
+    return int.from_bytes(sha256d(bytes(buf)), "big")
+
+
+def make_p2wsh_spend(witness_script, witness_args, amount=100_000, n_inputs=1, n_outputs=1, input_index=0):
+    tx = Tx(version=2, locktime=0)
+    for k in range(n_inputs):
+        tx.inputs.append(Input(f"{(k + 1):02x}" * 32, k, sequence=0xFFFFFFFF - k))
+    for k in range(n_outputs):
+        tx.outputs.append((1000 + k, b"\x51"))
+    spk = b"\x00\x20" + hashlib.sha256(witness_script).digest()
+    tx.inputs[input_index].witness = list(witness_args) + [witness_script]
+    return spk, amount, tx
+
+
+def make_legacy_spend(script_pub_key, script_sig, amount=100_000, n_inputs=1, n_outputs=1, input_index=0):
+    tx = Tx(version=1, locktime=0)
+    for k in range(n_inputs):
+        ss = script_sig if k == input_index else b""
+        tx.inputs.append(Input(f"{(k + 1):02x}" * 32, k, sequence=0xFFFFFFFF - k, script_sig=ss))
+    for k in range(n_outputs):
+        tx.outputs.append((1000 + k, b"\x51"))
+    return script_pub_key, amount, tx
+
+
+def push_raw(data):
+    """Encode data push up to >520B (using OP_PUSHDATA2 for 256..65535B) to test push-size rejections."""
+    n = len(data)
+    if n <= MAX_PUSH:
+        return push(data)
+    return bytes([OP_PUSHDATA2]) + n.to_bytes(2, "little") + data
+
+
+# ---------------------------------------------------------------------------
+# Part 1: Adversarial & Seeded Randomized Differential Fuzz Corpus
+# ---------------------------------------------------------------------------
+
+
+def build_chaos_corpus(seed=20261207):
+    """Build deterministic adversarial + seeded randomized spend records.
+
+    Returns `(records, category_counts, pinned_expectations)` where:
+      - `records`: list of `(name, spk_hex, amount_sat, tx_hex, input_index)`
+      - `category_counts`: dict mapping category -> count
+      - `pinned_expectations`: dict mapping `name -> expected_bool` for targeted regression invariants
+    """
+    rng = random.Random(seed)
+    records = []
+    cat_counts = {}
+    pinned = {}
+
+    def add_raw(cat, name, spk_bytes, amt, raw_tx_bytes, idx=0, expected=None):
+        full_name = f"{cat}/{name}"
+        records.append((full_name, spk_bytes.hex(), amt, raw_tx_bytes.hex(), idx))
+        cat_counts[cat] = cat_counts.get(cat, 0) + 1
+        if expected is not None:
+            pinned[full_name] = expected
+
+    def add(cat, name, spk_bytes, amt, tx_obj, idx=0, expected=None):
+        add_raw(cat, name, spk_bytes, amt, tx_obj.serialize(), idx=idx, expected=expected)
+
+    # Key fixtures: sk_even=1 -> G (even y), sk_odd=N-1 -> -G (odd y), sk2=2 -> 2G
+    sk_even = 1
+    pt_even = ecc.mul(sk_even)
+    assert (pt_even[1] & 1) == 0
+    sk_odd = ecc.N - 1
+    pt_odd = ecc.mul(sk_odd)
+    assert (pt_odd[1] & 1) == 1
+    sk_two = 2
+    pt_two = ecc.mul(sk_two)
+
+    pub_comp_even = ecc.compress(pt_even)
+    pub_comp_odd = ecc.compress(pt_odd)
+    pub_uncomp_even = b"\x04" + pt_even[0].to_bytes(32, "big") + pt_even[1].to_bytes(32, "big")
+    pub_uncomp_odd = b"\x04" + pt_odd[0].to_bytes(32, "big") + pt_odd[1].to_bytes(32, "big")
+    pub_hyb06_even_ok = b"\x06" + pt_even[0].to_bytes(32, "big") + pt_even[1].to_bytes(32, "big")
+    pub_hyb07_even_bad = b"\x07" + pt_even[0].to_bytes(32, "big") + pt_even[1].to_bytes(32, "big")
+    pub_hyb07_odd_ok = b"\x07" + pt_odd[0].to_bytes(32, "big") + pt_odd[1].to_bytes(32, "big")
+    pub_hyb06_odd_bad = b"\x06" + pt_odd[0].to_bytes(32, "big") + pt_odd[1].to_bytes(32, "big")
+
+    # Find a guaranteed off-curve x < P (where x^3 + 7 is a quadratic non-residue mod P)
+    off_curve_x = None
+    for cand_x in range(1, 50):
+        if ecc.lift_x(cand_x, False) is None:
+            off_curve_x = cand_x
+            break
+    assert off_curve_x is not None
+
+    # =========================================================================
+    # Category 1: Pubkey encoding attacks (SegWit v0 & Legacy x 4 check forms)
+    # =========================================================================
+    pubkey_cases = [
+        ("comp_02_valid", pub_comp_even, sk_even, True),
+        ("comp_03_valid", pub_comp_odd, sk_odd, True),
+        ("uncomp_04_even_valid", pub_uncomp_even, sk_even, True),
+        ("uncomp_04_odd_valid", pub_uncomp_odd, sk_odd, True),
+        ("hybrid_06_even_valid", pub_hyb06_even_ok, sk_even, True),
+        ("hybrid_07_even_wrong_parity", pub_hyb07_even_bad, sk_even, False),
+        ("hybrid_07_odd_valid", pub_hyb07_odd_ok, sk_odd, True),
+        ("hybrid_06_odd_wrong_parity", pub_hyb06_odd_bad, sk_odd, False),
+        ("off_curve_33b_02", b"\x02" + off_curve_x.to_bytes(32, "big"), sk_even, False),
+        ("off_curve_33b_03", b"\x03" + off_curve_x.to_bytes(32, "big"), sk_even, False),
+        ("off_curve_65b_04", b"\x04" + pt_even[0].to_bytes(32, "big") + ((pt_even[1] + 1) % ecc.P).to_bytes(32, "big"), sk_even, False),
+        ("x_eq_p_33b", b"\x02" + ecc.P.to_bytes(32, "big"), sk_even, False),
+        ("x_gt_p_33b", b"\x03" + (b"\xff" * 32), sk_even, False),
+        ("x_eq_p_65b", b"\x04" + ecc.P.to_bytes(32, "big") + pt_even[1].to_bytes(32, "big"), sk_even, False),
+        ("y_eq_p_65b", b"\x04" + pt_even[0].to_bytes(32, "big") + ecc.P.to_bytes(32, "big"), sk_even, False),
+        ("point_at_inf_33b_zeros", b"\x00" * 33, sk_even, False),
+        ("point_at_inf_65b_04_zeros", b"\x04" + (b"\x00" * 64), sk_even, False),
+        ("hash_20b", b"\x11" * 20, sk_even, False),
+        ("hash_32b", b"\x22" * 32, sk_even, False),
+        ("fake_0x30_33b", b"\x30" + pt_even[0].to_bytes(32, "big"), sk_even, False),
+        ("fake_0x30_65b", b"\x30" + pt_even[0].to_bytes(32, "big") + pt_even[1].to_bytes(32, "big"), sk_even, False),
+        ("fake_0x05_65b", b"\x05" + pt_even[0].to_bytes(32, "big") + pt_even[1].to_bytes(32, "big"), sk_even, False),
+        ("empty_pubkey", b"", sk_even, False),
+    ]
+    for pname, pbytes, sk_use, is_valid_pk in pubkey_cases:
+        for form_name, tail, is_msig, expect in [
+            ("checksig", bytes([OP_CHECKSIG]), False, is_valid_pk),
+            ("checksig_not", bytes([OP_CHECKSIG, OP_NOT]), False, not is_valid_pk),
+            ("checksigverify", bytes([OP_CHECKSIGVERIFY, OP_1]), False, is_valid_pk),
+            ("checkmultisigverify", bytes([OP_1, OP_CHECKMULTISIGVERIFY, OP_1]), True, is_valid_pk),
+        ]:
+            ws = (bytes([OP_1]) + push(pbytes) + tail) if is_msig else (push(pbytes) + tail)
+            # SegWit v0
+            init_wit = [b"", b""] if is_msig else [b""]
+            spk, amt, tx = make_p2wsh_spend(ws, init_wit)
+            z = full_bip143_digest(tx, 0, ws, amt, 0x01)
+            r, s = ecc.sign(sk_use, z)
+            sig = ecc.der(r, s, 0x01)
+            tx.inputs[0].witness = ([b"", sig] if is_msig else [sig]) + [ws]
+            add("1_pubkey", f"sw_{pname}_{form_name}", spk, amt, tx, expected=expect)
+
+            # Bare Legacy
+            _, amt_l, tx_l = make_legacy_spend(ws, b"")
+            z_l = full_legacy_digest(tx_l, 0, ws, 0x01)
+            rl, sl = ecc.sign(sk_use, z_l)
+            sig_l = ecc.der(rl, sl, 0x01)
+            tx_l.inputs[0].script_sig = (bytes([OP_0]) + push(sig_l)) if is_msig else push(sig_l)
+            add("1_pubkey", f"leg_{pname}_{form_name}", ws, amt_l, tx_l, expected=expect)
+
+    # =========================================================================
+    # Category 2: DER & ECDSA boundary attacks (DERSIG ON, NULLFAIL OFF)
+    # =========================================================================
+    # (name, builder(sk, z) -> sig_bytes, strict_der_or_empty, ecdsa_valid)
+    der_cases = [
+        ("valid_low_s", lambda sk, z: ecc.der(*ecc.sign(sk, z), 0x01), True, True),
+        ("valid_high_s", lambda sk, z: (lambda r, s: ecc.der(r, ecc.N - s, 0x01))(*ecc.sign(sk, z)), True, True),
+        ("empty_sig", lambda sk, z: b"", True, False),
+        ("r_eq_0_strict", lambda sk, z: b"\x30\x06\x02\x01\x00\x02\x01\x01\x01", True, False),
+        ("s_eq_0_strict", lambda sk, z: b"\x30\x06\x02\x01\x01\x02\x01\x00\x01", True, False),
+        ("r_eq_q", lambda sk, z: ecc.der(ecc.N, 1, 0x01), True, False),
+        ("r_eq_q_plus_1", lambda sk, z: ecc.der(ecc.N + 1, 1, 0x01), True, False),
+        ("r_34b_2pow264", lambda sk, z: ecc.der(1 << 264, 1, 0x01), True, False),
+        ("s_eq_q", lambda sk, z: ecc.der(1, ecc.N, 0x01), True, False),
+        ("s_eq_q_plus_1", lambda sk, z: ecc.der(1, ecc.N + 1, 0x01), True, False),
+        ("max_73b_strict_der", lambda sk, z: ecc.der((1 << 255) + 1, (1 << 255) + 1, 0x01), True, False),
+        ("over_max_74b_der", lambda sk, z: ecc.der((1 << 263) + 1, (1 << 255) + 1, 0x01), False, False),
+        ("r_extra_leading_00", lambda sk, z: b"\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01", False, False),
+        ("s_extra_leading_00", lambda sk, z: b"\x30\x07\x02\x01\x01\x02\x02\x00\x01\x01", False, False),
+        ("r_double_zero_0000", lambda sk, z: b"\x30\x07\x02\x02\x00\x00\x02\x01\x01\x01", False, False),
+        ("r_missing_00_highbit", lambda sk, z: b"\x30\x06\x02\x01\x80\x02\x01\x01\x01", False, False),
+        ("s_missing_00_highbit", lambda sk, z: b"\x30\x06\x02\x01\x01\x02\x01\x80\x01", False, False),
+        ("r_zero_len", lambda sk, z: b"\x30\x05\x02\x00\x02\x01\x01\x01", False, False),
+        ("s_zero_len", lambda sk, z: b"\x30\x05\x02\x01\x01\x02\x00\x01", False, False),
+        ("truncated_8b", lambda sk, z: b"\x30\x05\x02\x01\x01\x02\x01\x01", False, False),
+        ("wrong_seq_tag_0x31", lambda sk, z: b"\x31\x06\x02\x01\x01\x02\x01\x01\x01", False, False),
+        ("wrong_r_tag_0x03", lambda sk, z: b"\x30\x06\x03\x01\x01\x02\x01\x01\x01", False, False),
+        ("wrong_s_tag_0x03", lambda sk, z: b"\x30\x06\x02\x01\x01\x03\x01\x01\x01", False, False),
+        ("wrong_outer_len_plus1", lambda sk, z: b"\x30\x07\x02\x01\x01\x02\x01\x01\x01", False, False),
+        ("wrong_outer_len_minus1", lambda sk, z: b"\x30\x05\x02\x01\x01\x02\x01\x01\x01", False, False),
+        ("trailing_byte_after_s", lambda sk, z: ecc.der(*ecc.sign(sk, z), 0x01) + b"\x01", False, False),
+    ]
+    for dname, mk_sig, no_abort, ecdsa_ok in der_cases:
+        for op_label, tail, exp in [
+            ("checksig", bytes([OP_CHECKSIG]), no_abort and ecdsa_ok),
+            ("checksig_not", bytes([OP_CHECKSIG, OP_NOT]), no_abort and (not ecdsa_ok)),
+        ]:
+            ws = push(pub_comp_even) + tail
+            spk, amt, tx = make_p2wsh_spend(ws, [b""])
+            z = full_bip143_digest(tx, 0, ws, amt, 0x01)
+            tx.inputs[0].witness[0] = mk_sig(sk_even, z)
+            add("2_der_ecdsa", f"sw_{dname}_{op_label}", spk, amt, tx, expected=exp)
+
+            _, amt_l, tx_l = make_legacy_spend(ws, b"")
+            z_l = full_legacy_digest(tx_l, 0, ws, 0x01)
+            tx_l.inputs[0].script_sig = push(mk_sig(sk_even, z_l))
+            add("2_der_ecdsa", f"leg_{dname}_{op_label}", ws, amt_l, tx_l, expected=exp)
+
+    # =========================================================================
+    # Category 3: Full 256-byte SignatureHash + multiple OP_CODESEPARATORs
+    # =========================================================================
+    corner_hts = [0x00, 0x01, 0x02, 0x03, 0x04, 0x20, 0x23, 0x7F, 0x80, 0x81, 0x82, 0x83, 0xE3, 0xFF]
+    ws_cs = push(pub_comp_even) + bytes([OP_CHECKSIG])
+    for ht in corner_hts:
+        # Multi-input (3 inputs), multi-output (2 outputs): spend input 2 (out-of-range for SIGHASH_SINGLE -> 2 >= 2!)
+        spk, amt, tx = make_p2wsh_spend(ws_cs, [b""], amount=250_000, n_inputs=3, n_outputs=2, input_index=2)
+        tx.locktime = 500_000
+        z = full_bip143_digest(tx, 2, ws_cs, amt, ht)
+        r, s = ecc.sign(sk_even, z)
+        tx.inputs[2].witness[0] = ecc.der(r, s, ht)
+        add("3_sighash", f"sw_corner_in2_out2_0x{ht:02x}", spk, amt, tx, idx=2, expected=True)
+
+        _, amt_l, tx_l = make_legacy_spend(ws_cs, b"", amount=250_000, n_inputs=3, n_outputs=2, input_index=2)
+        tx_l.locktime = 500_000
+        z_l = full_legacy_digest(tx_l, 2, ws_cs, ht)
+        rl, sl = ecc.sign(sk_even, z_l)
+        tx_l.inputs[2].script_sig = push(ecc.der(rl, sl, ht))
+        add("3_sighash", f"leg_corner_in2_out2_0x{ht:02x}", ws_cs, amt_l, tx_l, idx=2, expected=True)
+
+        # Also test wrong digest on SIGHASH_SINGLE bug bytes (0x03, 0x23, 0x83, 0xe3)
+        if (ht & 0x1F) == 3:
+            rw, sw = ecc.sign(sk_even, 0)  # zero32 instead of uint256::ONE must fail in Legacy!
+            _, amt_w, tx_w = make_legacy_spend(
+                ws_cs, push(ecc.der(rw, sw, ht)), amount=250_000, n_inputs=3, n_outputs=2, input_index=2
+            )
+            add("3_sighash", f"leg_single_bug_wrong_zero_0x{ht:02x}", ws_cs, amt_w, tx_w, idx=2, expected=False)
+
+    # Stratified sweep covering all 256 sighash byte values (128 BIP 143 + 128 Legacy, plus all 14 corners in both)
+    for ht in range(256):
+        in_idx = ht % 3
+        n_out = 1 + (ht % 2)  # when in_idx >= n_out and ht&0x1f==3, hits SIGHASH_SINGLE bug!
+        if ht % 2 == 0:
+            spk, amt, tx = make_p2wsh_spend(ws_cs, [b""], n_inputs=3, n_outputs=n_out, input_index=in_idx)
+            tx.version = -1 if (ht & 0x40) else 2
+            z = full_bip143_digest(tx, in_idx, ws_cs, amt, ht)
+            r, s = ecc.sign(sk_even, z)
+            tx.inputs[in_idx].witness[0] = ecc.der(r, s, ht)
+            add("3_sighash", f"sweep256_bip143_0x{ht:02x}", spk, amt, tx, idx=in_idx, expected=True)
+        else:
+            _, amt_l, tx_l = make_legacy_spend(ws_cs, b"", n_inputs=3, n_outputs=n_out, input_index=in_idx)
+            tx_l.version = -1 if (ht & 0x40) else 1
+            z_l = full_legacy_digest(tx_l, in_idx, ws_cs, ht)
+            rl, sl = ecc.sign(sk_even, z_l)
+            tx_l.inputs[in_idx].script_sig = push(ecc.der(rl, sl, ht))
+            add("3_sighash", f"sweep256_legacy_0x{ht:02x}", ws_cs, amt_l, tx_l, idx=in_idx, expected=True)
+
+    # Multiple OP_CODESEPARATORs + unexecuted OP_CODESEPARATOR + 0xab inside push data:
+    # Script: OP_CODESEPARATOR OP_0 OP_IF OP_CODESEPARATOR OP_ENDIF <0xab*3> OP_DROP <pub1> OP_CHECKSIGVERIFY OP_CODESEPARATOR <pub2> OP_CHECKSIG
+    sep1_tail = (
+        bytes([OP_0, OP_IF, OP_CODESEPARATOR, OP_ENDIF])
+        + push(b"\xab\xab\xab")
+        + bytes([OP_DROP])
+        + push(pub_comp_even)
+        + bytes([OP_CHECKSIGVERIFY, OP_CODESEPARATOR])
+        + push(pub_comp_odd)
+        + bytes([OP_CHECKSIG])
+    )
+    multi_sep_script = bytes([OP_CODESEPARATOR]) + sep1_tail
+    sep2_tail = push(pub_comp_odd) + bytes([OP_CHECKSIG])
+
+    # SegWit v0: sig1 signs sep1_tail WITH later OP_CODESEPARATORs intact (NOT stripped!)
+    spk, amt, tx = make_p2wsh_spend(multi_sep_script, [b"", b""])
+    z1_sw = full_bip143_digest(tx, 0, sep1_tail, amt, 0x01)
+    z2_sw = full_bip143_digest(tx, 0, sep2_tail, amt, 0x01)
+    tx.inputs[0].witness = [
+        ecc.der(*ecc.sign(sk_odd, z2_sw), 0x01),
+        ecc.der(*ecc.sign(sk_even, z1_sw), 0x01),
+        multi_sep_script,
+    ]
+    add("3_sighash", "sw_multi_codesep_unstripped_pass", spk, amt, tx, expected=True)
+
+    # SegWit v0 negative control: if sig1 wrongly stripped later OP_CODESEPARATORs in BIP 143, it MUST FAIL!
+    spk_b, amt_b, tx_b = make_p2wsh_spend(multi_sep_script, [b"", b""])
+    z1_sw_wrong = full_bip143_digest(tx_b, 0, strip_separators(sep1_tail), amt_b, 0x01)
+    tx_b.inputs[0].witness = [
+        ecc.der(*ecc.sign(sk_odd, z2_sw), 0x01),
+        ecc.der(*ecc.sign(sk_even, z1_sw_wrong), 0x01),
+        multi_sep_script,
+    ]
+    add("3_sighash", "sw_multi_codesep_stripped_must_fail", spk_b, amt_b, tx_b, expected=False)
+
+    # Legacy: sig1 signs strip_separators(sep1_tail) (later OP_CODESEPARATORs ARE stripped, 0xab in push data kept!)
+    _, amt_l, tx_l = make_legacy_spend(multi_sep_script, b"")
+    z1_leg = full_legacy_digest(tx_l, 0, strip_separators(sep1_tail), 0x01)
+    z2_leg = full_legacy_digest(tx_l, 0, strip_separators(sep2_tail), 0x01)
+    tx_l.inputs[0].script_sig = push(ecc.der(*ecc.sign(sk_odd, z2_leg), 0x01)) + push(
+        ecc.der(*ecc.sign(sk_even, z1_leg), 0x01)
+    )
+    add("3_sighash", "leg_multi_codesep_stripped_pass", multi_sep_script, amt_l, tx_l, expected=True)
+
+    # Legacy negative control: if sig1 did NOT strip later OP_CODESEPARATORs, it MUST FAIL!
+    _, amt_lb, tx_lb = make_legacy_spend(multi_sep_script, b"")
+    z1_leg_wrong = full_legacy_digest(tx_lb, 0, sep1_tail, 0x01)
+    tx_lb.inputs[0].script_sig = push(ecc.der(*ecc.sign(sk_odd, z2_leg), 0x01)) + push(
+        ecc.der(*ecc.sign(sk_even, z1_leg_wrong), 0x01)
+    )
+    add("3_sighash", "leg_multi_codesep_unstripped_must_fail", multi_sep_script, amt_lb, tx_lb, expected=False)
+
+    # =========================================================================
+    # Category 4: FindAndDelete & OP_CHECKMULTISIG[VERIFY] attacks
+    # =========================================================================
+    # 4a. FindAndDelete on 71/72B valid sig (single & consecutive duplicate literal pushes)
+    spk_after_del = bytes([OP_DROP, OP_DROP]) + push(pub_comp_even) + bytes([OP_CHECKSIG])
+    _, amt_fd, tx_fd = make_legacy_spend(b"", b"")
+    z_fd = full_legacy_digest(tx_fd, 0, spk_after_del, 0x01)
+    sig_fd = ecc.der(*ecc.sign(sk_even, z_fd), 0x01)
+    spk_dup_sig = push(sig_fd) + push(sig_fd) + spk_after_del
+    tx_fd.inputs[0].script_sig = push(sig_fd)
+    add("4_find_and_delete", "leg_consecutive_dup_72b_sig_deleted", spk_dup_sig, amt_fd, tx_fd, expected=True)
+
+    # 4b. FindAndDelete on 9-byte minimal strict-DER dummy sig in 2-of-2 OP_CHECKMULTISIGVERIFY
+    dummy_9b = b"\x30\x06\x02\x01\x01\x02\x01\x01\x01"
+    # We also test 9B dummy inside OP_CHECKMULTISIG OP_NOT where sig1 verifies iff push(dummy_9b) was deleted!
+    non_strict_probe = b"\x30\x07\x02\x02\x00\x01\x02\x01\x01\x01"
+    spk_9b_after = bytes([OP_DROP]) + push(pub_comp_even) * 4 + bytes([OP_4, OP_CHECKMULTISIG, OP_NOT])
+    spk_9b_full = push(dummy_9b) + spk_9b_after
+    _, amt_9b, tx_9b = make_legacy_spend(spk_9b_full, b"")
+    z_9b = full_legacy_digest(tx_9b, 0, spk_9b_after, 0x01)
+    sig1_9b = ecc.der(*ecc.sign(sk_even, z_9b), 0x01)
+    # Sigs top-to-bottom: [sig1_9b, non_strict_probe, dummy_9b]. Since dummy_9b IS deleted, sig1_9b matches pub1 ->
+    # loop inspects non_strict_probe -> ABORTS (False)!
+    tx_9b.inputs[0].script_sig = (
+        bytes([OP_0]) + push(dummy_9b) + push(non_strict_probe) + push(sig1_9b) + bytes([OP_3])
+    )
+    add("4_find_and_delete", "leg_9b_dummy_deleted_aborts_via_oracle", spk_9b_full, amt_9b, tx_9b, expected=False)
+
+    # 4c. Empty sig b"" deleting 1-byte OP_0 (0x00) in Legacy OP_CHECKMULTISIG (consensus-observable!)
+    spk_emp_after = bytes([OP_DROP, OP_DROP]) + push(pub_comp_even) * 4 + bytes([OP_4, OP_CHECKMULTISIG, OP_NOT])
+    spk_emp_full = (
+        bytes([OP_0, OP_DROP])
+        + push(non_strict_probe)
+        + bytes([OP_DROP])
+        + push(pub_comp_even) * 4
+        + bytes([OP_4, OP_CHECKMULTISIG, OP_NOT])
+    )
+    _, amt_e1, tx_e1 = make_legacy_spend(spk_emp_full, b"")
+    sig1_e1 = ecc.der(*ecc.sign(sk_even, full_legacy_digest(tx_e1, 0, spk_emp_after, 0x01)), 0x01)
+    tx_e1.inputs[0].script_sig = bytes([OP_0, OP_0]) + push(non_strict_probe) + push(sig1_e1) + bytes([OP_3])
+    add("4_find_and_delete", "leg_empty_sig_deletes_op0_aborts_via_oracle", spk_emp_full, amt_e1, tx_e1, expected=False)
+
+    # Control: if OP_0 were NOT deleted, signing against OP_0-retained scriptCode fails sig1 -> skips non_strict -> True!
+    spk_emp_keep0 = bytes([OP_0]) + spk_emp_after
+    _, amt_e2, tx_e2 = make_legacy_spend(spk_emp_full, b"")
+    sig1_e2 = ecc.der(*ecc.sign(sk_even, full_legacy_digest(tx_e2, 0, spk_emp_keep0, 0x01)), 0x01)
+    tx_e2.inputs[0].script_sig = bytes([OP_0, OP_0]) + push(non_strict_probe) + push(sig1_e2) + bytes([OP_3])
+    add("4_find_and_delete", "leg_empty_sig_control_keep_op0_passes", spk_emp_full, amt_e2, tx_e2, expected=True)
+
+    # 4d. Matching push(sig) bytes appearing INSIDE a larger push payload must NOT be deleted!
+    # Put b"\xaa\xbb" + push(dummy_9b) + b"\xcc" as a single push payload; FindAndDelete(dummy_9b) must NOT touch it!
+    embedded_payload = b"\xaa\xbb" + push(dummy_9b) + b"\xcc"
+    spk_inside = push(embedded_payload) + bytes([OP_DROP]) + push(pub_comp_even) * 4 + bytes([OP_4, OP_CHECKMULTISIG, OP_NOT])
+    _, amt_in, tx_in = make_legacy_spend(spk_inside, b"")
+    # ScriptCode MUST still have embedded_payload intact -> sig1 verifies -> hits non_strict_probe -> aborts (False)!
+    sig1_in = ecc.der(*ecc.sign(sk_even, full_legacy_digest(tx_in, 0, spk_inside, 0x01)), 0x01)
+    tx_in.inputs[0].script_sig = (
+        bytes([OP_0]) + push(dummy_9b) + push(non_strict_probe) + push(sig1_in) + bytes([OP_3])
+    )
+    add("4_find_and_delete", "leg_pattern_inside_push_payload_not_deleted", spk_inside, amt_in, tx_in, expected=False)
+
+    # 4e. SegWit v0 does NOT run FindAndDelete (even when push(dummy_9b) literally appears in witnessScript!)
+    ws_sw_nofd = push(dummy_9b) + bytes([OP_DROP]) + push(pub_comp_even) * 4 + bytes([OP_4, OP_CHECKMULTISIG, OP_NOT])
+    spk_snf, amt_snf, tx_snf = make_p2wsh_spend(ws_sw_nofd, [b"", dummy_9b, non_strict_probe, b"", encode_num(3)])
+    sig1_snf = ecc.der(*ecc.sign(sk_even, full_bip143_digest(tx_snf, 0, ws_sw_nofd, amt_snf, 0x01)), 0x01)
+    tx_snf.inputs[0].witness = [b"", dummy_9b, non_strict_probe, sig1_snf, encode_num(3), ws_sw_nofd]
+    add("4_find_and_delete", "sw_bip143_never_deletes_push", spk_snf, amt_snf, tx_snf, expected=False)
+
+    # 4f. NULLDUMMY (b"" vs 0x00 vs 0x80), nk=0, nk=20, nk=21, ns>nk, nOpCount 201 vs 202 (+nk)
+    ws_1of1 = bytes([OP_1]) + push(pub_comp_even) + bytes([OP_1, OP_CHECKMULTISIGVERIFY, OP_1])
+    for dlabel, dbytes, dexp in [("empty_ok", b"", True), ("1b_0x00_fail", b"\x00", False), ("1b_0x80_fail", b"\x80", False)]:
+        spk, amt, tx = make_p2wsh_spend(ws_1of1, [dbytes, b""])
+        sig = ecc.der(*ecc.sign(sk_even, full_bip143_digest(tx, 0, ws_1of1, amt, 0x01)), 0x01)
+        tx.inputs[0].witness = [dbytes, sig, ws_1of1]
+        add("4_find_and_delete", f"sw_nulldummy_{dlabel}", spk, amt, tx, expected=dexp)
+
+        _, amt_l, tx_l = make_legacy_spend(ws_1of1, b"")
+        sig_l = ecc.der(*ecc.sign(sk_even, full_legacy_digest(tx_l, 0, ws_1of1, 0x01)), 0x01)
+        tx_l.inputs[0].script_sig = push(dbytes) + push(sig_l)
+        add("4_find_and_delete", f"leg_nulldummy_{dlabel}", ws_1of1, amt_l, tx_l, expected=dexp)
+
+    # nk=0 (0-of-0 multisig passes with empty dummy!)
+    ws_0of0 = bytes([OP_0, OP_0, OP_CHECKMULTISIGVERIFY, OP_1])
+    spk, amt, tx = make_p2wsh_spend(ws_0of0, [b""])
+    add("4_find_and_delete", "sw_msig_0_of_0_pass", spk, amt, tx, expected=True)
+
+    # nk=20 passes (0-of-20 and 20-of-20), nk=21 fails, ns>nk (2-of-1) fails
+    ws_0of20 = bytes([OP_0]) + push(pub_comp_even) * 20 + num(20) + bytes([OP_CHECKMULTISIGVERIFY, OP_1])
+    spk, amt, tx = make_p2wsh_spend(ws_0of20, [b""])
+    add("4_find_and_delete", "sw_msig_0_of_20_pass", spk, amt, tx, expected=True)
+
+    ws_20of20 = num(20) + push(pub_comp_even) * 20 + num(20) + bytes([OP_CHECKMULTISIGVERIFY, OP_1])
+    spk, amt, tx = make_p2wsh_spend(ws_20of20, [b""] * 21)
+    sig20 = ecc.der(*ecc.sign(sk_even, full_bip143_digest(tx, 0, ws_20of20, amt, 0x01)), 0x01)
+    tx.inputs[0].witness = [b""] + [sig20] * 20 + [ws_20of20]
+    add("4_find_and_delete", "sw_msig_20_of_20_pass", spk, amt, tx, expected=True)
+
+    ws_0of21 = bytes([OP_0]) + push(pub_comp_even) * 21 + num(21) + bytes([OP_CHECKMULTISIG])
+    spk, amt, tx = make_p2wsh_spend(ws_0of21, [b""])
+    add("4_find_and_delete", "sw_msig_nk_21_fail", spk, amt, tx, expected=False)
+
+    ws_2of1 = bytes([OP_2]) + push(pub_comp_even) + bytes([OP_1, OP_CHECKMULTISIG])
+    spk, amt, tx = make_p2wsh_spend(ws_2of1, [b"", b"", b""])
+    add("4_find_and_delete", "sw_msig_ns_gt_nk_fail", spk, amt, tx, expected=False)
+
+    # nOpCount boundary 201 vs 202 via OP_CHECKMULTISIG adding nk=20 (180 NOPs + 1 + 20 = 201 vs 181 NOPs = 202)
+    for n_nops, exp in [(180, True), (181, False)]:
+        ws_op = bytes([OP_NOP] * n_nops + [OP_0, OP_0]) + push(pub_comp_even) * 20 + num(20) + bytes([OP_CHECKMULTISIG])
+        spk, amt, tx = make_p2wsh_spend(ws_op, [])
+        add("4_find_and_delete", f"sw_msig_opcount_{n_nops + 21}", spk, amt, tx, expected=exp)
+
+    # =========================================================================
+    # Category 5: CScriptNum & stack / push / script limit attacks
+    # =========================================================================
+    # Non-minimal <=4B encodings accepted under VERIFY_ALL_PRE_TAPROOT
+    for nm_label, nm_bytes, nm_val in [
+        ("0x00", b"\x00", 0),
+        ("0x80_neg0", b"\x80", 0),
+        ("0x0000", b"\x00\x00", 0),
+        ("0x0100", b"\x01\x00", 1),
+        ("0x00000080_4b_neg0", b"\x00\x00\x00\x80", 0),
+    ]:
+        ws_nm = bytes([OP_1, OP_2]) + push(nm_bytes) + bytes([OP_PICK]) + num(2 if nm_val == 0 else 1) + bytes(
+            [OP_EQUALVERIFY, OP_2DROP, OP_1]
+        )
+        spk, amt, tx = make_p2wsh_spend(ws_nm, [])
+        add("5_cscriptnum_limits", f"sw_nonminimal_{nm_label}_pick_ok", spk, amt, tx, expected=True)
+
+    # 5-byte inputs to OP_ROLL, OP_PICK, OP_MIN, OP_ADD, OP_SUB must fail
+    five_b_one = b"\x01\x00\x00\x00\x00"
+    for op_name, ws_5b in [
+        ("op_roll", bytes([OP_1, OP_1]) + push(five_b_one) + bytes([OP_ROLL])),
+        ("op_pick", bytes([OP_1, OP_1]) + push(five_b_one) + bytes([OP_PICK])),
+        ("op_min", bytes([OP_1]) + push(five_b_one) + bytes([OP_MIN])),
+        ("op_add", bytes([OP_1]) + push(five_b_one) + bytes([OP_ADD])),
+        ("op_sub", bytes([OP_1]) + push(five_b_one) + bytes([OP_SUB])),
+        ("op_not", push(five_b_one) + bytes([OP_NOT])),
+    ]:
+        spk, amt, tx = make_p2wsh_spend(ws_5b, [])
+        add("5_cscriptnum_limits", f"sw_5b_input_{op_name}_fail", spk, amt, tx, expected=False)
+
+    # OP_ADD(0x7fffffff, 1) -> 5-byte 0x0000008000: succeeds in castToBool / OP_IF / OP_EQUAL, fails in OP_ROLL / OP_MIN
+    max_i32 = b"\xff\xff\xff\x7f"
+    res_5b_2pow31 = b"\x00\x00\x00\x80\x00"
+    for lbl, ws, exp in [
+        ("overflow_5b_casttobool", push(max_i32) + bytes([OP_1, OP_ADD]), True),
+        ("overflow_5b_op_if", push(max_i32) + bytes([OP_1, OP_ADD, OP_IF, OP_1, OP_ELSE, OP_0, OP_ENDIF]), True),
+        ("overflow_5b_op_equal", push(max_i32) + bytes([OP_1, OP_ADD]) + push(res_5b_2pow31) + bytes([OP_EQUAL]), True),
+        ("overflow_5b_op_roll_fail", bytes([OP_1]) + push(max_i32) + bytes([OP_1, OP_ADD, OP_ROLL]), False),
+        ("overflow_5b_op_min_fail", push(max_i32) + bytes([OP_1, OP_ADD, OP_1, OP_MIN]), False),
+    ]:
+        spk, amt, tx = make_p2wsh_spend(ws, [])
+        add("5_cscriptnum_limits", f"sw_{lbl}", spk, amt, tx, expected=exp)
+
+    # castToBool on 5-byte negative zero 0x0000000080 (false!) vs 0x0100000000 (true!) vs 0x0000008000 (true!)
+    for lbl, b5, exp in [
+        ("5b_neg_zero_false", b"\x00\x00\x00\x00\x80", False),
+        ("5b_pos_one_true", b"\x01\x00\x00\x00\x00", True),
+        ("5b_2pow31_true", b"\x00\x00\x00\x80\x00", True),
+    ]:
+        spk, amt, tx = make_p2wsh_spend(push(b5), [])
+        add("5_cscriptnum_limits", f"sw_casttobool_{lbl}", spk, amt, tx, expected=exp)
+        ws_if = push(b5) + bytes([OP_IF, OP_1, OP_ELSE, OP_0, OP_ENDIF])
+        spk2, amt2, tx2 = make_p2wsh_spend(ws_if, [])
+        add("5_cscriptnum_limits", f"sw_if_{lbl}", spk2, amt2, tx2, expected=exp)
+
+    # Negative & out-of-bounds OP_ROLL / OP_PICK indices (-1, -2147483647, OOB=2 on stack of 2)
+    for op_lbl, op_b in [("roll", OP_ROLL), ("pick", OP_PICK)]:
+        for idx_lbl, idx_b in [
+            ("neg1", b"\x81"),
+            ("neg_max_4b", b"\xff\xff\xff\xff"),
+            ("oob_eq_depth", b"\x02"),
+        ]:
+            ws_oob = bytes([OP_1, OP_1]) + push(idx_b) + bytes([op_b])
+            spk, amt, tx = make_p2wsh_spend(ws_oob, [])
+            add("5_cscriptnum_limits", f"sw_{op_lbl}_{idx_lbl}_fail", spk, amt, tx, expected=False)
+
+    # Stack depth 1000 vs 1001 (main + alt stack combined!)
+    ss_900 = bytes([OP_1] * 900)
+    spk_1000 = bytes([OP_TOALTSTACK] * 100 + [OP_1] * 100)  # 900 main + 100 alt = 1000 -> pass
+    _, amt, tx_1000 = make_legacy_spend(spk_1000, ss_900)
+    add("5_cscriptnum_limits", "leg_main_plus_alt_1000_pass", spk_1000, amt, tx_1000, expected=True)
+
+    spk_1001 = bytes([OP_TOALTSTACK] * 100 + [OP_1] * 101)  # 901 main + 100 alt = 1001 -> fail
+    _, amt, tx_1001 = make_legacy_spend(spk_1001, ss_900)
+    add("5_cscriptnum_limits", "leg_main_plus_alt_1001_fail", spk_1001, amt, tx_1001, expected=False)
+
+    # Push size 520 vs 521 (witness item, executed push, and unexecuted OP_IF push)
+    for plen, exp in [(520, True), (521, False)]:
+        spk, amt, tx = make_p2wsh_spend(bytes([OP_DROP, OP_1]), [b"\xaa" * plen])
+        add("5_cscriptnum_limits", f"sw_witness_item_{plen}b", spk, amt, tx, expected=exp)
+
+        rp = push_raw(b"\xbb" * plen)
+        spk, amt, tx = make_p2wsh_spend(rp + bytes([OP_DROP, OP_1]), [])
+        add("5_cscriptnum_limits", f"sw_exec_push_{plen}b", spk, amt, tx, expected=exp)
+
+        spk, amt, tx = make_p2wsh_spend(bytes([OP_0, OP_IF]) + rp + bytes([OP_ENDIF, OP_1]), [])
+        add("5_cscriptnum_limits", f"sw_unexec_if_push_{plen}b", spk, amt, tx, expected=exp)
+
+    # Script size 10000 vs 10001
+    for target_sz, exp in [(MAX_SCRIPT, True), (MAX_SCRIPT + 1, False)]:
+        rem = target_sz - 4
+        body = bytearray()
+        while rem > 523:
+            body += bytes([OP_PUSHDATA2]) + (500).to_bytes(2, "little") + (b"\xcc" * 500)
+            rem -= 503
+        dlen = rem - 3
+        body += bytes([OP_PUSHDATA2]) + dlen.to_bytes(2, "little") + (b"\xcc" * dlen)
+        ws_sz = bytes([OP_0, OP_IF]) + bytes(body) + bytes([OP_ENDIF, OP_1])
+        assert len(ws_sz) == target_sz
+        spk, amt, tx = make_p2wsh_spend(ws_sz, [])
+        add("5_cscriptnum_limits", f"sw_script_size_{target_sz}", spk, amt, tx, expected=exp)
+
+    # =========================================================================
+    # Category 6: Control flow & disabled-opcode attacks
+    # =========================================================================
+    for dname, dop in DISABLED_OPCODES + [("OP_VERIF", OP_VERIF), ("OP_VERNOTIF", OP_VERNOTIF)]:
+        ws_unexec = bytes([OP_0, OP_IF, dop, OP_ENDIF, OP_1])
+        spk, amt, tx = make_p2wsh_spend(ws_unexec, [])
+        add("6_control_flow", f"sw_unexec_{dname}_must_abort", spk, amt, tx, expected=False)
+
+    # Opcodes allowed in unexecuted branches that abort when executed
+    for rname, rop in [
+        ("OP_RESERVED", OP_RESERVED),
+        ("OP_VER", OP_VER),
+        ("OP_RESERVED1", OP_RESERVED1),
+        ("OP_RESERVED2", OP_RESERVED2),
+        ("OP_RETURN", OP_RETURN),
+    ]:
+        spk_u, amt_u, tx_u = make_p2wsh_spend(bytes([OP_0, OP_IF, rop, OP_ENDIF, OP_1]), [])
+        add("6_control_flow", f"sw_unexec_{rname}_allowed", spk_u, amt_u, tx_u, expected=True)
+        spk_e, amt_e, tx_e = make_p2wsh_spend(bytes([OP_1, OP_IF, rop, OP_ENDIF, OP_1]), [])
+        add("6_control_flow", f"sw_exec_{rname}_aborts", spk_e, amt_e, tx_e, expected=False)
+
+    # Unbalanced IF / ELSE / ENDIF, multiple ELSE flipping, and unexecuted nOpCount 201 vs 202
+    for cname, cws, cexp in [
+        ("unclosed_if", bytes([OP_1, OP_IF, OP_1]), False),
+        ("unclosed_unexec_if", bytes([OP_0, OP_IF, OP_1]), False),
+        ("orphan_else", bytes([OP_1, OP_ELSE, OP_ENDIF]), False),
+        ("orphan_endif", bytes([OP_1, OP_ENDIF]), False),
+        ("double_else_flip", bytes([OP_1, OP_IF, OP_0, OP_ELSE, OP_0, OP_ELSE, OP_1, OP_ENDIF]), False),
+        ("double_else_flip_true", bytes([OP_1, OP_IF, OP_1, OP_ELSE, OP_0, OP_ELSE, OP_DROP, OP_1, OP_ENDIF]), True),
+        ("nested_unexec_if_else", bytes([OP_0, OP_IF, OP_IF, OP_ELSE, OP_ENDIF, OP_ENDIF, OP_1]), True),
+        ("unexec_opcount_201_pass", bytes([OP_0, OP_IF] + [OP_NOP] * 199 + [OP_ENDIF, OP_1]), True),
+        ("unexec_opcount_202_fail", bytes([OP_0, OP_IF] + [OP_NOP] * 200 + [OP_ENDIF, OP_1]), False),
+    ]:
+        spk, amt, tx = make_p2wsh_spend(cws, [])
+        add("6_control_flow", f"sw_{cname}", spk, amt, tx, expected=cexp)
+
+    # =========================================================================
+    # Category 7: SegWit PQSB witness tampering on archived mainnet/pins-88-1
+    # =========================================================================
+    with open(os.path.join(MAINNET_DIR, "pins-88-1-funding.hex")) as f:
+        ftx88 = parse_tx(bytes.fromhex(f.read().strip()))
+    with open(os.path.join(MAINNET_DIR, "pins-88-1-spend.hex")) as f:
+        shex88 = f.read().strip()
+    stx88_base = parse_tx(bytes.fromhex(shex88))
+    amt88, spk88 = ftx88.outputs[stx88_base.inputs[0].vout]
+    assert len(stx88_base.inputs[0].witness) == 51  # 1 + 5*9 + 4 + 1
+
+    pos88 = {}
+    cur = 1
+    for i in range(8, -1, -1):
+        d = {}
+        if i < 4:
+            d["tag"] = cur
+            cur += 1
+        for k in ("T", "A", "H", "B", "idx"):
+            d[k] = cur
+            cur += 1
+        pos88[i] = d
+    assert cur == 50
+
+    def clone88():
+        return parse_tx(bytes.fromhex(shex88))
+
+    # Baseline valid spend
+    add("7_pins88_tamper", "valid_baseline", spk88, amt88, clone88(), expected=True)
+
+    # Duplicate pool index
+    t = clone88()
+    t.inputs[0].witness[pos88[1]["idx"]] = t.inputs[0].witness[pos88[0]["idx"]]
+    add("7_pins88_tamper", "duplicate_pool_idx", spk88, amt88, t, expected=False)
+
+    # Swap two pinned positions (0 and 1 -> breaks pin & gate digests) and two unpinned positions (5 and 6)
+    for a, b, lbl in [(0, 1, "swap_pinned_0_1"), (5, 6, "swap_unpinned_5_6")]:
+        t = clone88()
+        for k in ("T", "A", "H", "B", "idx"):
+            ia, ib = pos88[a][k], pos88[b][k]
+            t.inputs[0].witness[ia], t.inputs[0].witness[ib] = t.inputs[0].witness[ib], t.inputs[0].witness[ia]
+        add("7_pins88_tamper", lbl, spk88, amt88, t, expected=False)
+
+    # Negative index (-1 = 0x81) & out-of-bounds index (79)
+    t = clone88()
+    t.inputs[0].witness[pos88[0]["idx"]] = b"\x81"
+    add("7_pins88_tamper", "negative_idx0", spk88, amt88, t, expected=False)
+
+    t = clone88()
+    t.inputs[0].witness[pos88[0]["idx"]] = encode_num(79)
+    add("7_pins88_tamper", "oob_idx0_79", spk88, amt88, t, expected=False)
+
+    # Non-minimal 2-byte, 3-byte, 4-byte indices (consensus VALID!) vs 5-byte index (consensus INVALID!)
+    for blen, exp in [(2, True), (3, True), (4, True), (5, False)]:
+        t = clone88()
+        raw_i = t.inputs[0].witness[pos88[0]["idx"]] or b"\x00"
+        t.inputs[0].witness[pos88[0]["idx"]] = raw_i + b"\x00" * (blen - len(raw_i))
+        add("7_pins88_tamper", f"nonminimal_{blen}b_idx0", spk88, amt88, t, expected=exp)
+
+    # Truncate T_0 (breaks OP_SIZE == 55), pad T_0, missing witness item, extra witness item (CLEANSTACK)
+    t = clone88()
+    t.inputs[0].witness[pos88[0]["T"]] = t.inputs[0].witness[pos88[0]["T"]][:-1]
+    add("7_pins88_tamper", "truncate_T0", spk88, amt88, t, expected=False)
+
+    t = clone88()
+    t.inputs[0].witness[pos88[0]["T"]] = t.inputs[0].witness[pos88[0]["T"]] + b"\x00"
+    add("7_pins88_tamper", "pad_T0_extra_byte", spk88, amt88, t, expected=False)
+
+    t = clone88()
+    t.inputs[0].witness.insert(0, b"")
+    add("7_pins88_tamper", "extra_witness_item_cleanstack", spk88, amt88, t, expected=False)
+
+    t = clone88()
+    t.inputs[0].witness.pop(0)
+    add("7_pins88_tamper", "missing_witness_item", spk88, amt88, t, expected=False)
+
+    # Bit flips in T_i, H_i, tag_i, and sig_ord
+    for fld, p_idx in [("T", 0), ("T", 8), ("H", 0), ("H", 4), ("tag", 0), ("tag", 3)]:
+        t = clone88()
+        wi = pos88[p_idx][fld]
+        ba = bytearray(t.inputs[0].witness[wi])
+        ba[len(ba) // 2] ^= 0x01
+        t.inputs[0].witness[wi] = bytes(ba)
+        add("7_pins88_tamper", f"bitflip_{fld}_{p_idx}", spk88, amt88, t, expected=False)
+
+    t = clone88()
+    ba_ord = bytearray(t.inputs[0].witness[0])
+    ba_ord[len(ba_ord) // 2] ^= 0x01
+    t.inputs[0].witness[0] = bytes(ba_ord)
+    add("7_pins88_tamper", "bitflip_sig_ord", spk88, amt88, t, expected=False)
+
+    # Type-confusion attacks: substitute 20B hash or 0x30 DER sig as gate pubkeys A_0 / B_0
+    for sub_lbl, sub_val in [("20b_hash", b"\x42" * 20), ("0x30_der_sig", stx88_base.inputs[0].witness[0])]:
+        for kfld in ("A", "B"):
+            t = clone88()
+            t.inputs[0].witness[pos88[0][kfld]] = sub_val
+            add("7_pins88_tamper", f"type_confuse_{kfld}0_with_{sub_lbl}", spk88, amt88, t, expected=False)
+
+    # Hybrid 0x06/0x07 conversion of A_0, B_0, and ALL 18 gate keys (valid parity -> True, wrong parity -> False)
+    for kfld in ("A", "B"):
+        pt_k = ecc.decompress(stx88_base.inputs[0].witness[pos88[0][kfld]])
+        assert pt_k is not None
+        ok_pfx = 0x07 if (pt_k[1] & 1) else 0x06
+        bad_pfx = 0x06 if (pt_k[1] & 1) else 0x07
+        t_ok = clone88()
+        t_ok.inputs[0].witness[pos88[0][kfld]] = bytes([ok_pfx]) + pt_k[0].to_bytes(32, "big") + pt_k[1].to_bytes(32, "big")
+        add("7_pins88_tamper", f"hybrid_{kfld}0_valid_parity", spk88, amt88, t_ok, expected=True)
+
+        t_bad = clone88()
+        t_bad.inputs[0].witness[pos88[0][kfld]] = bytes([bad_pfx]) + pt_k[0].to_bytes(32, "big") + pt_k[1].to_bytes(32, "big")
+        add("7_pins88_tamper", f"hybrid_{kfld}0_wrong_parity", spk88, amt88, t_bad, expected=False)
+
+    t_all_hyb = clone88()
+    for i in range(9):
+        for kfld in ("A", "B"):
+            wi = pos88[i][kfld]
+            pt_k = ecc.decompress(t_all_hyb.inputs[0].witness[wi])
+            pfx = 0x07 if (pt_k[1] & 1) else 0x06
+            t_all_hyb.inputs[0].witness[wi] = bytes([pfx]) + pt_k[0].to_bytes(32, "big") + pt_k[1].to_bytes(32, "big")
+    add("7_pins88_tamper", "hybrid_all_18_gate_keys_valid", spk88, amt88, t_all_hyb, expected=True)
+
+    # =========================================================================
+    # Category 8: Bare-Legacy non-push-only scriptSig & BIP 141/144/P2SH regressions
+    # =========================================================================
+    # OP_1 OP_DUP in scriptSig
+    _, amt, tx = make_legacy_spend(bytes([OP_EQUAL]), bytes([OP_1, OP_DUP]))
+    add("8_legacy_and_wrappers", "leg_scriptsig_op1_opdup", bytes([OP_EQUAL]), amt, tx, expected=True)
+
+    # OP_1 OP_2 OP_ADD in scriptSig -> 3 == 3 in scriptPubKey
+    _, amt, tx = make_legacy_spend(bytes([OP_3, OP_EQUAL]), bytes([OP_1, OP_2, OP_ADD]))
+    add("8_legacy_and_wrappers", "leg_scriptsig_opadd", bytes([OP_3, OP_EQUAL]), amt, tx, expected=True)
+
+    # OP_CODESEPARATOR in scriptSig resets pbegincodehash to 0 before scriptPubKey
+    spk_cs_rst = bytes([OP_1, OP_DROP]) + push(pub_comp_even) + bytes([OP_CHECKSIG])
+    _, amt, tx = make_legacy_spend(spk_cs_rst, b"")
+    sig_rst = ecc.der(*ecc.sign(sk_even, full_legacy_digest(tx, 0, spk_cs_rst, 0x01)), 0x01)
+    tx.inputs[0].script_sig = bytes([OP_1, OP_DROP, OP_CODESEPARATOR]) + push(sig_rst)
+    add("8_legacy_and_wrappers", "leg_scriptsig_codesep_resets", spk_cs_rst, amt, tx, expected=True)
+
+    # altStack resets between scriptSig and scriptPubKey (OP_FROMALTSTACK in scriptPubKey must fail!)
+    _, amt, tx = make_legacy_spend(bytes([OP_FROMALTSTACK]), bytes([OP_1, OP_TOALTSTACK]))
+    add("8_legacy_and_wrappers", "leg_altstack_does_not_leak_to_spk", bytes([OP_FROMALTSTACK]), amt, tx, expected=False)
+
+    # nOpCount resets to 0 between scriptSig and scriptPubKey (150 + 150 = valid; 202 in scriptSig = invalid)
+    _, amt, tx = make_legacy_spend(bytes([OP_NOP] * 150), bytes([OP_1] + [OP_NOP] * 150))
+    add("8_legacy_and_wrappers", "leg_opcount_150_plus_150_resets", bytes([OP_NOP] * 150), amt, tx, expected=True)
+    _, amt, tx = make_legacy_spend(bytes([OP_1]), bytes([OP_NOP] * 202))
+    add("8_legacy_and_wrappers", "leg_scriptsig_202_ops_fails", bytes([OP_1]), amt, tx, expected=False)
+
+    # Locked regression vectors from ScriptConformance wrapper findings (Items 2-6 + witness CastToBool):
+    # (2a) Bare Legacy & non-witness P2SH with unexpected witness -> False
+    _, amt, tx = make_legacy_spend(bytes([OP_1]), b"")
+    tx.inputs[0].witness = [b"\x01"]
+    add("8_legacy_and_wrappers", "reg_2a_bare_legacy_unexpected_witness", bytes([OP_1]), amt, tx, expected=False)
+
+    redeem_1 = bytes([OP_1])
+    spk_p2sh_1 = b"\xa9\x14" + hashlib.new("ripemd160", hashlib.sha256(redeem_1).digest()).digest() + b"\x87"
+    _, amt, tx = make_legacy_spend(spk_p2sh_1, push(redeem_1))
+    tx.inputs[0].witness = [b"\x01"]
+    add("8_legacy_and_wrappers", "reg_2a_p2sh_unexpected_witness", spk_p2sh_1, amt, tx, expected=False)
+
+    # (3) BIP 141 witness programs beyond P2WSH: P2WPKH empty witness, P2WPKH valid spend, v0 bad len, v1 malleated ss
+    spk_wpkh_dummy = b"\x00\x14" + (b"\x11" * 20)
+    _, amt, tx = make_legacy_spend(spk_wpkh_dummy, b"")
+    add("8_legacy_and_wrappers", "reg_3_p2wpkh_empty_witness", spk_wpkh_dummy, amt, tx, expected=False)
+
+    pkh_even = hashlib.new("ripemd160", hashlib.sha256(pub_comp_even).digest()).digest()
+    spk_wpkh_real = b"\x00\x14" + pkh_even
+    p2wpkh_sc = b"\x76\xa9\x14" + pkh_even + b"\x88\xac"
+    _, amt, tx = make_legacy_spend(spk_wpkh_real, b"")
+    sig_wpkh = ecc.der(*ecc.sign(sk_even, full_bip143_digest(tx, 0, p2wpkh_sc, amt, 0x01)), 0x01)
+    tx.inputs[0].witness = [sig_wpkh, pub_comp_even]
+    add("8_legacy_and_wrappers", "reg_3_p2wpkh_valid_spend", spk_wpkh_real, amt, tx, expected=True)
+
+    _, amt, tx = make_legacy_spend(b"\x00\x02\x01\x01", b"")
+    add("8_legacy_and_wrappers", "reg_3_wit_v0_wrong_len", b"\x00\x02\x01\x01", amt, tx, expected=False)
+
+    _, amt, tx = make_legacy_spend(b"\x51\x02\x01\x01", bytes([OP_0]))
+    add("8_legacy_and_wrappers", "reg_3_wit_v1_malleated_scriptsig", b"\x51\x02\x01\x01", amt, tx, expected=False)
+
+    _, amt, tx = make_legacy_spend(b"\x51\x02\x01\x01", b"")
+    add("8_legacy_and_wrappers", "reg_3_wit_v1_valid_anyone_can_spend", b"\x51\x02\x01\x01", amt, tx, expected=True)
+
+    # All-zero / negative-zero witness program fails outer EvalScript CastToBool(stack.back()) before VerifyWitnessProgram
+    for zname, zprog in [("bare_v1_0000", b"\x51\x02\x00\x00"), ("bare_v1_0080_negzero", b"\x51\x02\x00\x80")]:
+        _, amt, tx = make_legacy_spend(zprog, b"")
+        add("8_legacy_and_wrappers", f"reg_3_{zname}_eval_false", zprog, amt, tx, expected=False)
+
+    spk_p2sh_v1_0000 = (
+        b"\xa9\x14" + hashlib.new("ripemd160", hashlib.sha256(b"\x51\x02\x00\x00").digest()).digest() + b"\x87"
+    )
+    _, amt, tx = make_legacy_spend(spk_p2sh_v1_0000, push(b"\x51\x02\x00\x00"))
+    add("8_legacy_and_wrappers", "reg_3_p2sh_v1_0000_eval_false", spk_p2sh_v1_0000, amt, tx, expected=False)
+
+    # (4) P2SH-P2WSH WITNESS_MALLEATED_P2SH (extra push & non-minimal PUSHDATA1 push) + valid P2SH-P2WSH
+    redeem_wsh = b"\x00\x20" + hashlib.sha256(redeem_1).digest()
+    spk_sh_wsh = b"\xa9\x14" + hashlib.new("ripemd160", hashlib.sha256(redeem_wsh).digest()).digest() + b"\x87"
+    _, amt, tx = make_legacy_spend(spk_sh_wsh, push(redeem_wsh))
+    tx.inputs[0].witness = [redeem_1]
+    add("8_legacy_and_wrappers", "reg_4_p2sh_p2wsh_valid", spk_sh_wsh, amt, tx, expected=True)
+
+    _, amt, tx = make_legacy_spend(spk_sh_wsh, bytes([OP_1]) + push(redeem_wsh))
+    tx.inputs[0].witness = [redeem_1]
+    add("8_legacy_and_wrappers", "reg_4_p2sh_p2wsh_extra_push_fail", spk_sh_wsh, amt, tx, expected=False)
+
+    _, amt, tx = make_legacy_spend(spk_sh_wsh, bytes([OP_PUSHDATA1, len(redeem_wsh)]) + redeem_wsh)
+    tx.inputs[0].witness = [redeem_1]
+    add("8_legacy_and_wrappers", "reg_4_p2sh_p2wsh_nonminimal_push_fail", spk_sh_wsh, amt, tx, expected=False)
+
+    # (5) P2SH with OP_PUSHDATA4 in scriptSig -> True
+    _, amt, tx = make_legacy_spend(spk_p2sh_1, bytes([OP_PUSHDATA4, 0x01, 0x00, 0x00, 0x00, OP_1]))
+    add("8_legacy_and_wrappers", "reg_5_p2sh_pushdata4_pass", spk_p2sh_1, amt, tx, expected=True)
+
+    # (6) BIP 144 superfluous witness marker (0x00 0x01 with 0 witness items) & bad witness flag 0x00 0x02 -> False ('0')
+    raw_superfluous = (
+        struct.pack("<i", 2)
+        + b"\x00\x01"
+        + b"\x01"
+        + (b"\x11" * 32)
+        + struct.pack("<I", 0)
+        + b"\x00"
+        + struct.pack("<I", 0xFFFFFFFF)
+        + b"\x01"
+        + struct.pack("<q", 1000)
+        + b"\x01\x51"
+        + b"\x00"
+        + struct.pack("<I", 0)
+    )
+    add_raw(
+        "8_legacy_and_wrappers", "reg_6_superfluous_witness_marker", bytes([OP_1]), 1000, raw_superfluous, expected=False
+    )
+
+    raw_bad_flag = (
+        struct.pack("<i", 2)
+        + b"\x00\x02"
+        + b"\x01"
+        + (b"\x11" * 32)
+        + struct.pack("<I", 0)
+        + b"\x00"
+        + struct.pack("<I", 0xFFFFFFFF)
+        + b"\x01"
+        + struct.pack("<q", 1000)
+        + b"\x01\x51"
+        + b"\x01\x01\x51"
+        + struct.pack("<I", 0)
+    )
+    add_raw("8_legacy_and_wrappers", "reg_6_bad_witness_flag_0x02", bytes([OP_1]), 1000, raw_bad_flag, expected=False)
+
+    # =========================================================================
+    # Category 9: Deterministic seeded randomized fuzzer (260 generated cases)
+    # =========================================================================
+    key_pool = [
+        (sk_even, pub_comp_even),
+        (sk_even, pub_uncomp_even),
+        (sk_even, pub_hyb06_even_ok),
+        (sk_even, pub_hyb07_even_bad),
+        (sk_odd, pub_comp_odd),
+        (sk_odd, pub_uncomp_odd),
+        (sk_odd, pub_hyb07_odd_ok),
+        (sk_odd, pub_hyb06_odd_bad),
+        (sk_two, ecc.compress(pt_two)),
+        (sk_even, b"\x11" * 20),
+        (sk_even, b"\x30" + b"\x22" * 32),
+        (sk_even, b"\x02" + ecc.P.to_bytes(32, "big")),
+        (sk_even, b""),
+    ]
+    vm_ops = [
+        OP_1NEGATE, OP_1, OP_2, OP_3, OP_NOP, OP_VERIFY, OP_TOALTSTACK, OP_FROMALTSTACK,
+        OP_2DROP, OP_2DUP, OP_3DUP, OP_2OVER, OP_2ROT, OP_2SWAP, OP_IFDUP, OP_DEPTH,
+        OP_DROP, OP_DUP, OP_NIP, OP_OVER, OP_PICK, OP_ROLL, OP_ROT, OP_SWAP, OP_TUCK,
+        OP_SIZE, OP_EQUAL, OP_EQUALVERIFY, OP_1ADD, OP_1SUB, OP_NEGATE, OP_ABS, OP_NOT,
+        OP_0NOTEQUAL, OP_ADD, OP_SUB, OP_BOOLAND, OP_BOOLOR, OP_NUMEQUAL, OP_NUMEQUALVERIFY,
+        OP_NUMNOTEQUAL, OP_LESSTHAN, OP_GREATERTHAN, OP_LESSTHANOREQUAL, OP_GREATERTHANOREQUAL,
+        OP_MIN, OP_MAX, OP_WITHIN, OP_RIPEMD160, OP_SHA1, OP_SHA256, OP_HASH160, OP_HASH256,
+        OP_CODESEPARATOR, OP_NOP1, OP_NOP4, OP_NOP10,
+    ]
+    hazard_ops = [
+        OP_RESERVED, OP_VER, OP_VERIF, OP_VERNOTIF, OP_RETURN, OP_CAT, OP_INVERT, OP_2MUL, OP_MUL, 0xBA, 0xFF
+    ]
+    data_pool = [
+        b"", b"\x00", b"\x80", b"\x00\x00", b"\x00\x80", b"\x01\x00", b"\x00\x00\x00\x80",
+        b"\x00\x00\x00\x00\x80", b"\x01\x00\x00\x00\x00", b"\x00\x00\x00\x80\x00",
+        b"\xff\xff\xff\x7f", b"\xff\xff\xff\xff", b"\x01", b"\x81", b"\xab" * 4, b"\x55" * 33, b"\xee" * 520,
+    ]
+
+    # 130 randomized VM programs (SegWit v0 & Bare Legacy)
+    for i in range(130):
+        init_items = [rng.choice(data_pool) for _ in range(rng.randint(0, 7))]
+        scr = bytearray()
+        depth_if = 0
+        for _ in range(rng.randint(2, 22)):
+            r_draw = rng.random()
+            if r_draw < 0.35:
+                d = rng.choice(data_pool)
+                enc_mode = rng.randint(0, 3)
+                if enc_mode == 0 or len(d) > 255:
+                    scr += push(d)
+                elif enc_mode == 1:
+                    scr += bytes([OP_PUSHDATA1, len(d)]) + d
+                elif enc_mode == 2:
+                    scr += bytes([OP_PUSHDATA2]) + len(d).to_bytes(2, "little") + d
+                else:
+                    scr += bytes([OP_PUSHDATA4]) + len(d).to_bytes(4, "little") + d
+            elif r_draw < 0.50:
+                if depth_if < 4 and rng.random() < 0.6:
+                    scr.append(rng.choice([OP_IF, OP_NOTIF]))
+                    depth_if += 1
+                elif depth_if > 0 and rng.random() < 0.45:
+                    scr.append(OP_ELSE)
+                elif depth_if > 0:
+                    scr.append(OP_ENDIF)
+                    depth_if -= 1
+            elif r_draw < 0.56:
+                scr.append(rng.choice(hazard_ops))
+            else:
+                scr.append(rng.choice(vm_ops))
+        if rng.random() < 0.88:
+            while depth_if > 0:
+                scr.append(OP_ENDIF)
+                depth_if -= 1
+        # Avoid accidentally forming a bare witness program (4..42B starting OP_0/OP_1..OP_16 + matching len)
+        if i % 2 == 0:
+            spk, amt, tx = make_p2wsh_spend(bytes(scr), init_items)
+            add("9_seeded_fuzzer", f"rand_vm_sw_{i}", spk, amt, tx)
+        else:
+            spk_leg = bytes([OP_NOP]) + bytes(scr)
+            ss_leg = b"".join(push(x) for x in init_items)
+            _, amt, tx = make_legacy_spend(spk_leg, ss_leg)
+            add("9_seeded_fuzzer", f"rand_vm_leg_{i}", spk_leg, amt, tx)
+
+    # 130 randomized ECDSA / multisig / FindAndDelete / sighash / DER programs
+    for i in range(130):
+        is_sw = (i % 2 == 0)
+        n_in = rng.randint(1, 3)
+        n_out = rng.randint(1, 3)
+        in_idx = rng.randrange(n_in)
+        amt = rng.choice([0, 1, 546, 100_000, (1 << 48) + 99])
+        ht = rng.choice(corner_hts + [rng.randrange(256)])
+        negate = rng.random() < 0.5
+
+        if rng.random() < 0.55:
+            sk_u, pk_u = rng.choice(key_pool)
+            pre_sep = bytes([OP_CODESEPARATOR]) if rng.random() < 0.45 else b""
+            post_sep = bytes([OP_CODESEPARATOR]) if rng.random() < 0.45 else b""
+            tail = (bytes([OP_CHECKSIG]) + post_sep + bytes([OP_NOT])) if negate else (
+                bytes([OP_CHECKSIGVERIFY]) + post_sep + bytes([OP_1])
+            )
+            base_tail = push(pk_u) + tail
+            ws = pre_sep + base_tail
+            if is_sw:
+                spk, _, tx = make_p2wsh_spend(ws, [b""], amount=amt, n_inputs=n_in, n_outputs=n_out, input_index=in_idx)
+                z = full_bip143_digest(tx, in_idx, base_tail, amt, ht)
+            else:
+                _, _, tx = make_legacy_spend(ws, b"", amount=amt, n_inputs=n_in, n_outputs=n_out, input_index=in_idx)
+                z = full_legacy_digest(tx, in_idx, strip_separators(base_tail), ht)
+                spk = ws
+
+            r, s = ecc.sign(sk_u, z)
+            mode = rng.randrange(9)
+            if mode == 0:
+                sig = ecc.der(r, s, ht)
+            elif mode == 1:
+                sig = ecc.der(r, ecc.N - s, ht)
+            elif mode == 2:
+                sig = b""
+            elif mode == 3:
+                sig = ecc.der(r, s ^ 1, ht)
+            elif mode == 4:
+                sig = b"\x30\x06\x02\x01\x00\x02\x01\x01" + bytes([ht])
+            elif mode == 5:
+                sig = ecc.der(ecc.N, s, ht)
+            elif mode == 6:
+                sig = ecc.der(1 << 264, s, ht)
+            elif mode == 7:
+                sig = b"\x30\x07\x02\x02\x00\x01\x02\x01\x01" + bytes([ht])
+            else:
+                sig = ecc.der(r, s, ht) + b"\x00"
+
+            if is_sw:
+                tx.inputs[in_idx].witness[0] = sig
+            else:
+                if rng.random() < 0.4 and len(sig) <= 75:
+                    spk = pre_sep + push(sig) + bytes([OP_DROP]) + base_tail
+                tx.inputs[in_idx].script_sig = push(sig)
+            add("9_seeded_fuzzer", f"rand_sig_{'sw' if is_sw else 'leg'}_{i}", spk, amt, tx, idx=in_idx)
+        else:
+            nk = rng.randint(0, 5)
+            ns = rng.randint(0, nk)
+            chosen = [rng.choice(key_pool[:8]) for _ in range(nk)]
+            dummy = rng.choice([b"", b"", b"", b"\x00", b"\x80"])
+            tail = bytes([OP_CHECKMULTISIG, OP_NOT]) if negate else bytes([OP_CHECKMULTISIGVERIFY, OP_1])
+            ws = b"".join(push(pk) for _, pk in chosen) + num(nk) + tail
+            if is_sw:
+                spk, _, tx = make_p2wsh_spend(
+                    ws, [dummy] + [b""] * ns + [encode_num(ns)], amount=amt, n_inputs=n_in, n_outputs=n_out, input_index=in_idx
+                )
+                z = full_bip143_digest(tx, in_idx, ws, amt, ht)
+            else:
+                _, _, tx = make_legacy_spend(ws, b"", amount=amt, n_inputs=n_in, n_outputs=n_out, input_index=in_idx)
+                z = full_legacy_digest(tx, in_idx, strip_separators(ws), ht)
+                spk = ws
+
+            idxs = sorted(rng.sample(range(nk), ns))
+            if len(idxs) >= 2 and rng.random() < 0.25:
+                idxs.reverse()
+            sigs = []
+            for ki in idxs:
+                ri, si = ecc.sign(chosen[ki][0], z)
+                if rng.random() < 0.35:
+                    si = ecc.N - si
+                sigs.append(ecc.der(ri, si, ht))
+            if sigs and rng.random() < 0.25:
+                sigs[rng.randrange(len(sigs))] = rng.choice([b"", non_strict_probe])
+
+            if is_sw:
+                tx.inputs[in_idx].witness = [dummy] + sigs + [encode_num(ns), ws]
+            else:
+                tx.inputs[in_idx].script_sig = push(dummy) + b"".join(push(s) for s in sigs) + num(ns)
+            add("9_seeded_fuzzer", f"rand_msig_{'sw' if is_sw else 'leg'}_{i}", spk, amt, tx, idx=in_idx)
+
+    return records, cat_counts, pinned
+
+
+# ---------------------------------------------------------------------------
+# Part 2: Mutation-Testing Harness inside tempfile.TemporaryDirectory()
+# ---------------------------------------------------------------------------
+
+
+def _eval_segwit_bytecode_lean_source(lean_src, coms, pub, limits, p_pins):
+    """Evaluate the emitter definitions from a (possibly mutated) copy of SegwitBytecode.lean.
+
+    Parses the exact `def segwitPickStep`, `def segwitGateBeforeSep`, `def segwitGateAfterSep`,
+    `def segwitGate`, and `def segwitOrdTail` bodies from `lean_src`, translating the Lean
+    ByteArray DSL directly so any source mutation to `SegwitBytecode.lean` inside
+    `tempfile.TemporaryDirectory()` alters the emitted bytecode without touching the workspace.
+    """
+    opcode_env = {
+        "OP_0": OP_0,
+        "OP_1": OP_1,
+        "OP_PICK": OP_PICK,
+        "OP_ROLL": OP_ROLL,
+        "OP_HASH160": OP_HASH160,
+        "OP_EQUALVERIFY": OP_EQUALVERIFY,
+        "OP_ADD": OP_ADD,
+        "OP_RIPEMD160": OP_RIPEMD160,
+        "OP_2DROP": OP_2DROP,
+        "OP_DROP": OP_DROP,
+        "OP_OVER": OP_OVER,
+        "OP_CHECKSIGVERIFY": OP_CHECKSIGVERIFY,
+        "OP_SIZE": OP_SIZE,
+        "OP_CODESEPARATOR": OP_CODESEPARATOR,
+        "OP_CHECKSIG": OP_CHECKSIG,
+        "ByteArray_empty": b"",
+        "encodeSmallInt": num,
+        "encodePush": push,
+    }
+
+    def get_block(def_name):
+        m_start = re.search(rf"(?m)^def {re.escape(def_name)}\b", lean_src)
+        if not m_start:
+            raise RuntimeError(f"missing `def {def_name}` in SegwitBytecode.lean copy")
+        start = m_start.start()
+        tail_off = m_start.end()
+        ends = [
+            pos
+            for pos in (
+                lean_src.find("\n/--", tail_off),
+                lean_src.find("\n/-!", tail_off),
+                lean_src.find("\ndef ", tail_off),
+                lean_src.find("\ntheorem ", tail_off),
+                lean_src.find("\nend PQSB.Script", tail_off),
+            )
+            if pos >= 0
+        ]
+        return lean_src[start : min(ends)]
+
+    def translate_lean_expr(expr_text, local_vars):
+        s = " ".join(line.strip() for line in expr_text.strip().splitlines())
+        s = s.replace("ByteArray.empty", "ByteArray_empty")
+        s = re.sub(r"ByteArray\.mk\s*#\[([^\]]*)\]", r"bytes([\1])", s)
+        # Convert `encodeSmallInt (...)` or `encodeSmallInt ident` and `encodePush ident`
+        s = re.sub(r"encodeSmallInt\s+\(([^()]+)\)", r"encodeSmallInt(\1)", s)
+        s = re.sub(r"encodeSmallInt\s+\(([^()]+\([^()]+\)[^()]*)\)", r"encodeSmallInt(\1)", s)
+        s = re.sub(r"encodeSmallInt\s+([A-Za-z_][A-Za-z0-9_]*|\d+)", r"encodeSmallInt(\1)", s)
+        s = re.sub(r"encodePush\s+([A-Za-z_][A-Za-z0-9_]*)", r"encodePush(\1)", s)
+        s = re.sub(
+            r"if\s+(.+?)\s+then\s+(.+?)\s+else\s+(.+)",
+            r"(\2 if (\1) else \3)",
+            s,
+        )
+        s = s.replace("++", "+")
+        env = dict(opcode_env)
+        env.update(local_vars)
+        return eval(s, {"__builtins__": {"bytes": bytes, "min": min}}, env)
+
+    # 1. segwitPushComs
+    out = bytearray()
+    for c in reversed(coms):
+        out += push(c)
+
+    # 2. segwitPickStep parsed directly from Lean source block
+    pick_blk = get_block("segwitPickStep")
+    m_then = re.search(
+        r"if i < p then\s*"
+        r"let s1 := (.+?)\n\s*let s2 := (.+?)\n\s*let s3 := (.+?)\n\s*let s4 := (.+?)\n\s*let s5 := (.+?)\n\s*"
+        r"(s1 \+\+ s2 \+\+ s3 \+\+ s4 \+\+ s5)\s*else\s*"
+        r"let s1 := (.+?)\n\s*let s2 := (.+?)\n\s*(s1 \+\+ s2)",
+        pick_blk,
+        re.DOTALL,
+    )
+    if not m_then:
+        raise RuntimeError(f"could not parse segwitPickStep block:\n{pick_blk}")
+
+    n_coms = len(coms)
+    h_pos = len(limits)
+    for i in range(h_pos):
+        pool = n_coms - i - min(i, p_pins)
+        base = pool + 4 * i
+        lvars = {"N": n_coms, "p": p_pins, "i": i, "pool": pool, "base": base}
+        if i < p_pins:
+            lvars["s1"] = translate_lean_expr(m_then.group(1), lvars)
+            lvars["s2"] = translate_lean_expr(m_then.group(2), lvars)
+            lvars["s3"] = translate_lean_expr(m_then.group(3), lvars)
+            lvars["s4"] = translate_lean_expr(m_then.group(4), lvars)
+            lvars["s5"] = translate_lean_expr(m_then.group(5), lvars)
+            out += translate_lean_expr(m_then.group(6), lvars)
+        else:
+            lvars["s1"] = translate_lean_expr(m_then.group(7), lvars)
+            lvars["s2"] = translate_lean_expr(m_then.group(8), lvars)
+            out += translate_lean_expr(m_then.group(9), lvars)
+
+    # 3. segwitDropPool
+    rem = n_coms - h_pos - min(h_pos, p_pins)
+    out += bytes([OP_2DROP]) * (rem // 2) + bytes([OP_DROP]) * (rem % 2)
+
+    # 4. segwitGateBeforeSep, segwitGateAfterSep, segwitGate
+    g_before_body = get_block("segwitGateBeforeSep").split(":=", 1)[1]
+    g_after_body = get_block("segwitGateAfterSep").split(":=", 1)[1]
+    g_gate_body = get_block("segwitGate").split(":=", 1)[1]
+    g_gate_norm = re.sub(r"segwitGateBeforeSep\s+limit", "g_before", g_gate_body)
+    g_gate_norm = g_gate_norm.replace("segwitGateAfterSep", "g_after")
+
+    for lim in limits:
+        gb = translate_lean_expr(g_before_body, {"limit": lim})
+        ga = translate_lean_expr(g_after_body, {"limit": lim})
+        out += translate_lean_expr(g_gate_norm, {"limit": lim, "g_before": gb, "g_after": ga})
+
+    # 5. segwitOrdTail
+    ord_body = get_block("segwitOrdTail").split(":=", 1)[1]
+    out += translate_lean_expr(ord_body, {"pub": pub})
+    return bytes(out)
+
+
+def run_mutation_suite(qsb_verify, lean_bin):
+    """Seed 10 single-point mutations into copies of SegwitBytecode.lean inside tempfile.TemporaryDirectory().
+
+    For every mutant, verifies:
+      1. Exact unique target match in `SegwitBytecode.lean` (fails closed if source drifts).
+      2. Byte-equality conformance (`pqsb-script-check --emit-segwit` / `p2wsh_pins.script_of`) FAILS (RED).
+      3. Spend-level conformance on `mainnet/pins-88-1` FAILS (RED) on BOTH `qsb_verify` and
+         `pqsb-script-check --batch` (testing both the locked mainnet P2WSH spk AND a re-funded P2WSH spk
+         executing the mutated script on valid + corrupted-cosig witnesses, with 100% oracle agreement).
+      4. Zero temporary files or workspace modifications remain afterward.
+    """
+    with open(SEGWIT_BYTECODE_LEAN) as f:
+        orig_lean_src = f.read()
+
+    # Load mainnet/pins-88-1 lock parameters and real spend
+    with open(os.path.join(MAINNET_DIR, "pins-88-1-funding.hex")) as f:
+        ftx = parse_tx(bytes.fromhex(f.read().strip()))
+    with open(os.path.join(MAINNET_DIR, "pins-88-1-spend.hex")) as f:
+        shex = f.read().strip()
+    stx = parse_tx(bytes.fromhex(shex))
+    amt88, orig_spk88 = ftx.outputs[stx.inputs[0].vout]
+    orig_wit_script = stx.inputs[0].witness[-1]
+    orig_wit_args = list(stx.inputs[0].witness[:-1])
+
+    parsed_items = [(o, push_value(o, it)) for o, it in parse_script(orig_wit_script)]
+    coms88 = list(reversed([pv for (_, pv) in parsed_items[:79]]))
+    pub88 = parsed_items[-2][1]
+    limits88, n88, p88 = p2wsh_pins.LEVELS[88]
+    assert len(coms88) == n88 == 79 and pub88 is not None and len(pub88) == 33
+
+    # Query canonical Lean emitter via pqsb-script-check --emit-segwit
+    emit_line = (
+        f"{len(coms88)} {len(limits88)} {p88} {pub88.hex()} "
+        f"{','.join(c.hex() for c in coms88)} {','.join(str(x) for x in limits88)}\n"
+    )
+    emit_proc = subprocess.run(
+        [lean_bin, "--emit-segwit"],
+        input=emit_line,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        shell=False,
+    )
+    if emit_proc.returncode != 0:
+        raise RuntimeError(f"pqsb-script-check --emit-segwit failed: {emit_proc.stderr}")
+    canonical_lean_bytes = bytes.fromhex(emit_proc.stdout.strip())
+    assert canonical_lean_bytes == orig_wit_script == p2wsh_pins.script_of(coms88, pub88, list(limits88), p88)
+
+    mutations = [
+        (
+            "M01_pin_pick_to_roll",
+            "let s1 := encodeSmallInt base ++ ByteArray.mk #[OP_PICK, OP_ROLL]",
+            "let s1 := encodeSmallInt base ++ ByteArray.mk #[OP_ROLL, OP_ROLL]",
+        ),
+        (
+            "M02_shift_pinned_pick_depth_plus1",
+            "let s1 := encodeSmallInt base ++ ByteArray.mk #[OP_PICK, OP_ROLL]",
+            "let s1 := encodeSmallInt (base + 1) ++ ByteArray.mk #[OP_PICK, OP_ROLL]",
+        ),
+        (
+            "M03_shift_unpinned_roll_depth_minus1",
+            "let s1 := encodeSmallInt base ++ ByteArray.mk #[OP_ROLL, OP_ROLL]",
+            "let s1 := encodeSmallInt (base - 1) ++ ByteArray.mk #[OP_ROLL, OP_ROLL]",
+        ),
+        (
+            "M04_drop_pinned_opening_hash160_check",
+            "let s2 := encodeSmallInt (base + 2) ++ ByteArray.mk #[OP_PICK, OP_HASH160, OP_EQUALVERIFY]",
+            "let s2 := encodeSmallInt (base + 2) ++ ByteArray.mk #[OP_PICK, OP_2DROP]",
+        ),
+        (
+            "M05_drop_pin_neighbor_offset_op_add",
+            "let s4 := if i == 0 then ByteArray.empty else encodeSmallInt i ++ ByteArray.mk #[OP_ADD]",
+            "let s4 := ByteArray.empty",
+        ),
+        (
+            "M06_swap_tag_ripemd160_to_hash160",
+            "ByteArray.mk #[OP_ROLL, OP_RIPEMD160, OP_EQUALVERIFY]",
+            "ByteArray.mk #[OP_ROLL, OP_HASH160, OP_EQUALVERIFY]",
+        ),
+        (
+            "M07_drop_tag_commitment_equalverify",
+            "ByteArray.mk #[OP_ROLL, OP_RIPEMD160, OP_EQUALVERIFY]",
+            "ByteArray.mk #[OP_ROLL, OP_2DROP]",
+        ),
+        (
+            "M08_drop_short_sig_op_size_limit",
+            "encodeSmallInt 3 ++ ByteArray.mk #[OP_PICK, OP_SIZE] ++ encodeSmallInt limit ++\n"
+            "  ByteArray.mk #[OP_EQUALVERIFY, OP_OVER, OP_CHECKSIGVERIFY]",
+            "ByteArray.mk #[OP_OVER, OP_CHECKSIGVERIFY]",
+        ),
+        (
+            "M09_drop_gate_op_codeseparator",
+            "segwitGateBeforeSep limit ++ ByteArray.mk #[OP_CODESEPARATOR] ++ segwitGateAfterSep",
+            "segwitGateBeforeSep limit ++ segwitGateAfterSep",
+        ),
+        (
+            "M10_drop_ordinary_cosig_check",
+            "encodePush pub ++ ByteArray.mk #[OP_CHECKSIG]",
+            "ByteArray.mk #[OP_DROP, OP_1]",
+        ),
+    ]
+
+    kill_table = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path_check = tmpdir
+        # Control check on unmutated copy inside tmpdir
+        ctrl_path = os.path.join(tmpdir, "SegwitBytecode_control.lean")
+        with open(ctrl_path, "w") as f:
+            f.write(orig_lean_src)
+        with open(ctrl_path) as f:
+            ctrl_bytes = _eval_segwit_bytecode_lean_source(f.read(), coms88, pub88, list(limits88), p88)
+        if ctrl_bytes != canonical_lean_bytes:
+            raise AssertionError("unmutated SegwitBytecode.lean evaluator diverged from pqsb-script-check --emit-segwit")
+
+        for mut_id, target, replacement in mutations:
+            count = orig_lean_src.count(target)
+            if count != 1:
+                raise RuntimeError(f"mutation {mut_id} target matched {count} times (expected 1): {target!r}")
+            mut_src = orig_lean_src.replace(target, replacement, 1)
+            mut_lean_file = os.path.join(tmpdir, f"{mut_id}_SegwitBytecode.lean")
+            with open(mut_lean_file, "w") as f:
+                f.write(mut_src)
+
+            with open(mut_lean_file) as f:
+                mut_script = _eval_segwit_bytecode_lean_source(f.read(), coms88, pub88, list(limits88), p88)
+
+            # Gate A: Emitter byte-equality check MUST go RED
+            emit_killed = (mut_script != canonical_lean_bytes) and (
+                mut_script != p2wsh_pins.script_of(coms88, pub88, list(limits88), p88)
+            )
+            if not emit_killed:
+                raise AssertionError(f"SURVIVED emitter byte-equality check: {mut_id}")
+
+            # Gate B: Spend conformance checks via qsb_verify & pqsb-script-check --batch
+            # B1: Spend against real mainnet funding P2WSH spk -> must reject (False)
+            tx_locked = parse_tx(bytes.fromhex(shex))
+            tx_locked.inputs[0].witness = list(orig_wit_args) + [mut_script]
+
+            # B2: Spend against re-funded P2WSH spk OP_0 <sha256(mut_script)> (executes mut_script in VM!)
+            refund_spk = b"\x00\x20" + hashlib.sha256(mut_script).digest()
+            tx_refund_valid = parse_tx(bytes.fromhex(shex))
+            tx_refund_valid.inputs[0].witness = list(orig_wit_args) + [mut_script]
+
+            # B3: Negative spend conformance vector (corrupted ordinary co-signature at witness[0] MUST reject!)
+            tx_refund_badsig = parse_tx(bytes.fromhex(shex))
+            bad_args = list(orig_wit_args)
+            bad_args[0] = b""  # empty ordinary co-signature must NEVER pass a sound PQSB script!
+            tx_refund_badsig.inputs[0].witness = bad_args + [mut_script]
+
+            batch = [
+                (f"{mut_id}/locked_spk", orig_spk88.hex(), amt88, tx_locked.serialize().hex(), 0),
+                (f"{mut_id}/refund_valid_wit", refund_spk.hex(), amt88, tx_refund_valid.serialize().hex(), 0),
+                (f"{mut_id}/refund_empty_cosig", refund_spk.hex(), amt88, tx_refund_badsig.serialize().hex(), 0),
+            ]
+            q_out = run_verifier_batch(qsb_verify, [], batch)
+            l_out = run_verifier_batch(lean_bin, ["--batch"], batch)
+            if q_out != l_out:
+                raise AssertionError(f"Oracle mismatch during mutation {mut_id}: qsb_verify={q_out}, lean={l_out}")
+
+            # A sound unmutated script has (locked_spk=True, refund_valid_wit=True, refund_empty_cosig=False).
+            # Mutant is killed at spend level iff its behavior vector != [True, True, False].
+            locked_killed = not q_out[0]
+            vm_exec_killed = (q_out[1] is not True) or (q_out[2] is not False)
+            if not (locked_killed and vm_exec_killed):
+                raise AssertionError(
+                    f"SURVIVED spend conformance check: {mut_id} (q_out={q_out}, emit_killed={emit_killed})"
+                )
+            kill_table.append((mut_id, len(mut_script), emit_killed, locked_killed, vm_exec_killed, tuple(q_out)))
+
+    if os.path.exists(tmp_path_check):
+        raise AssertionError(f"TemporaryDirectory leaked at {tmp_path_check}")
+    return kill_table
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Adversarial differential fuzzer & mutation suite for PQSB Lean Script")
+    ap.add_argument("--seed", type=int, default=20261207, help="Deterministic PRNG seed")
+    ap.add_argument("--qsb-verify", default=None, help="Path to qsb_verify binary")
+    ap.add_argument("--lean-bin", default=None, help="Path to pqsb-script-check binary")
+    args = ap.parse_args()
+
+    qsb_verify = resolve_qsb_verify(args.qsb_verify)
+    lean_bin = resolve_lean_bin(args.lean_bin)
+
+    test_fail_closed_runner()
+    print("[ok] fail-closed chaos runner unit checks passed")
+
+    records, cat_counts, pinned = build_chaos_corpus(seed=args.seed)
+    oracle_res = run_verifier_batch(qsb_verify, [], records)
+    lean_res = run_verifier_batch(lean_bin, ["--batch"], records)
+
+    # 1. Verify 100% differential agreement between pqsb-script-check --batch and qsb_verify
+    mismatches = []
+    for (name, spk, amt, txh, idx), q_ok, l_ok in zip(records, oracle_res, lean_res):
+        if q_ok != l_ok:
+            mismatches.append((name, q_ok, l_ok, f"{spk} {amt} {txh} {idx}"))
+    if mismatches:
+        msg = "\n".join(
+            f"  {n}: qsb_verify={int(qv)}, lean={int(lv)}\n    {rec}" for n, qv, lv, rec in mismatches[:15]
+        )
+        raise AssertionError(f"CONSENSUS DISCREPANCY ({len(mismatches)}/{len(records)}):\n{msg}")
+
+    # 2. Verify pinned consensus expectations against qsb_verify
+    pinned_failures = []
+    for (name, *_), q_ok in zip(records, oracle_res):
+        if name in pinned and q_ok != pinned[name]:
+            pinned_failures.append((name, pinned[name], q_ok))
+    if pinned_failures:
+        msg = "\n".join(f"  {n}: expected={exp}, qsb_verify={got}" for n, exp, got in pinned_failures[:15])
+        raise AssertionError(f"Pinned expectation mismatch ({len(pinned_failures)}):\n{msg}")
+
+    n_acc = sum(1 for x in oracle_res if x)
+    n_rej = len(oracle_res) - n_acc
+    print(
+        f"[ok] differential fuzzing: {len(records)} adversarial cases "
+        f"(accepted={n_acc}, rejected={n_rej}, pinned={len(pinned)}) — 100% agreement with qsb_verify"
+    )
+    for cat, cnt in sorted(cat_counts.items()):
+        print(f"     {cat:24s}: {cnt:4d} cases")
+
+    # 3. Run tempfile.TemporaryDirectory() mutation-testing harness
+    kill_table = run_mutation_suite(qsb_verify, lean_bin)
+    print(f"[ok] mutation harness: {len(kill_table)}/{len(kill_table)} SegwitBytecode.lean mutants KILLED in TemporaryDirectory:")
+    for mut_id, sz, emit_k, lock_k, vm_k, vec in kill_table:
+        vstr = "".join(str(int(b)) for b in vec)
+        print(f"     KILLED {mut_id:38s} (len={sz}B, emit_red={emit_k}, spk_red={lock_k}, vm_red={vm_k}, vec={vstr})")
+
+    print(
+        f"lean_chaos.py: ALL PASSED (fuzz_cases={len(records)}, discrepancies=0, "
+        f"mutations_killed={len(kill_table)}/{len(kill_table)})"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
