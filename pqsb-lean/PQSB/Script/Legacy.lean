@@ -1864,4 +1864,1378 @@ theorem slot_inv {params : LegacyParams} (hs : LegacySetupOK params) {j : Fin 3}
       rw [← hI]
       exact hhash m e hm
 
+/-! ## Layout arithmetic and the items of a witness group -/
+
+theorem getD_mem {α : Type*} {l : List α} {i : ℕ} (h : i < l.length) (d : α) : l.getD i d ∈ l := by
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h]
+  exact List.getElem_mem h
+
+theorem drop_take_split {α : Type*} (l : List α) (g t : ℕ) :
+    l.drop g = (l.drop g).take t ++ l.drop (g + t) := by
+  rw [← List.drop_drop, List.take_append_drop]
+
+/-- A witness group: three runs of `t` items, then five single items. -/
+theorem drop_group {α : Type*} (l : List α) (g t : ℕ) (d : α) (h : g + 3 * t + 5 ≤ l.length) :
+    l.drop g = (l.drop g).take t ++ ((l.drop (g + t)).take t ++ ((l.drop (g + 2 * t)).take t ++
+      (l.getD (g + 3 * t) d :: l.getD (g + 3 * t + 1) d :: l.getD (g + 3 * t + 2) d ::
+        l.getD (g + 3 * t + 3) d :: l.getD (g + 3 * t + 4) d :: l.drop (g + 3 * t + 5)))) := by
+  have e2 := drop_take_split l (g + t) t
+  have e3 := drop_take_split l (g + 2 * t) t
+  rw [show g + t + t = g + 2 * t by omega] at e2
+  rw [show g + 2 * t + t = g + 3 * t by omega, drop_eq_getD_cons (k := g + 3 * t) (by omega) d,
+    drop_eq_getD_cons (k := g + 3 * t + 1) (by omega) d,
+    drop_eq_getD_cons (k := g + 3 * t + 2) (by omega) d,
+    drop_eq_getD_cons (k := g + 3 * t + 3) (by omega) d,
+    drop_eq_getD_cons (k := g + 3 * t + 4) (by omega) d] at e3
+  conv_lhs => rw [drop_take_split l g t, e2, e3]
+
+theorem length_take_drop {α : Type*} (l : List α) {g t : ℕ} (h : g + t ≤ l.length) :
+    ((l.drop g).take t).length = t := by
+  rw [List.length_take, List.length_drop]
+  omega
+
+theorem getD_take_drop {α : Type*} (l : List α) (g t : ℕ) {i : ℕ} (hi : i < t) (d : α) :
+    ((l.drop g).take t).getD i d = l.getD (g + i) d := by
+  simp [List.getD_eq_getElem?_getD, hi, List.getElem?_drop]
+
+theorem auxUsed_zero (params : LegacyParams) : params.auxUsed 0 = 0 := rfl
+theorem auxUsed_one (params : LegacyParams) : params.auxUsed 1 = params.t 0 := rfl
+theorem auxUsed_two (params : LegacyParams) : params.auxUsed 2 = params.t 0 + params.t 1 := rfl
+theorem auxUsed_three (params : LegacyParams) :
+    params.auxUsed 3 = params.t 0 + params.t 1 + params.t 2 := rfl
+theorem scalUpTo_zero (params : LegacyParams) : params.scalUpTo 0 = params.Ns 1 := rfl
+theorem scalUpTo_one (params : LegacyParams) : params.scalUpTo 1 = params.Ns 1 + params.Ns 2 := rfl
+theorem scalUpTo_two (params : LegacyParams) :
+    params.scalUpTo 2 = params.Ns 1 + params.Ns 2 + params.Ns 3 := rfl
+
+/-- Unfold the layout numbers of a concrete slot and close the goal by linear arithmetic. -/
+local macro "slot_arith" : tactic => `(tactic| (
+  simp only [LegacyParams.zeta, LegacyParams.poolLen, LegacyParams.scalarBound, legGroupStart,
+    LegacyParams.expectedStackLen, Fin.val_zero, Fin.val_one, Fin.val_two, Nat.reduceAdd,
+    Nat.reduceMul, auxUsed_zero, auxUsed_one, auxUsed_two, auxUsed_three, scalUpTo_zero,
+    scalUpTo_one, scalUpTo_two] at *
+  omega))
+
+/-- The layout numbers of consecutive slots. -/
+theorem slot_numbers {params : LegacyParams} (hs : LegacySetupOK params) (j : Fin 3) :
+    legGroupStart params ((j : ℕ) + 1) = legGroupStart params j + 3 * params.t j + 5 ∧
+    legGroupStart params ((j : ℕ) + 1) ≤ params.expectedStackLen ∧
+    params.poolLen ((j : ℕ) + 1) + 1 + params.t j = params.poolLen j ∧
+    params.scalarBound j < params.poolLen j ∧
+    params.t j + 1 ≤ params.poolLen j := by
+  have h1 := hs.Ns_pos 1
+  have h2 := hs.Ns_pos 2
+  have h3 := hs.Ns_pos 3
+  have ht := hs.t_le
+  match j with
+  | 0 => slot_arith
+  | 1 => slot_arith
+  | 2 => slot_arith
+
+/-- The script-size limit keeps every depth of the script a small number. -/
+theorem legacy_small {params : LegacyParams} (hs : LegacySetupOK params)
+    (hsz : (legacyFourScript params).size ≤ MAX_SCRIPT) :
+    params.K ≤ 10000 ∧ ∀ i, params.Ns i ≤ 10000 := by
+  have hK : params.K ≤ (legPushAux params).size := by
+    have := length_le_concatBytes_size
+      (fun e => encodePush (params.dummySig e) ++ encodePush (params.auxCom e))
+      (fun e => by
+        rw [ByteArray.size_append]
+        have := one_le_encodePush_size (hs.aux_size e)
+        omega) (List.finRange params.K).reverse
+    simpa [legPushAux] using this
+  have hNs : ∀ i, params.Ns i ≤ (legPushScalars params i).size := by
+    intro i
+    have := length_le_concatBytes_size (fun j => encodePush (params.scalarCom i j))
+      (fun j => one_le_encodePush_size (hs.scalar_size i j)) (List.finRange (params.Ns i)).reverse
+    simpa [legPushScalars] using this
+  simp only [legacyFourScript, legCodeV, legMid, legPool, ByteArray.size_append] at hsz
+  have hmax : MAX_SCRIPT = 10000 := rfl
+  have h0 := hNs 0
+  have h1 := hNs 1
+  have h2 := hNs 2
+  have h3 := hNs 3
+  refine ⟨by omega, fun i => ?_⟩
+  match i with
+  | 0 => omega
+  | 1 => omega
+  | 2 => omega
+  | 3 => omega
+
+theorem slot_small {params : LegacyParams} (hs : LegacySetupOK params) (hK : params.K ≤ 10000)
+    (hN : ∀ i, params.Ns i ≤ 10000) (j : Fin 3) :
+    params.zeta j + 3 * params.t j + 4 < 2 ^ 31 ∧ params.scalarBound j < 2 ^ 31 := by
+  have h0 := hN 0
+  have h1 := hN 1
+  have h2 := hN 2
+  have h3 := hN 3
+  have ht := hs.t_le
+  have hj := j.isLt
+  have htj : params.t j ≤ params.K := by
+    match j with
+    | 0 => omega
+    | 1 => omega
+    | 2 => omega
+  have hsu : params.scalUpTo j ≤ params.Ns 1 + params.Ns 2 + params.Ns 3 := by
+    unfold LegacyParams.scalUpTo
+    split <;> omega
+  simp only [LegacyParams.zeta, LegacyParams.poolLen, LegacyParams.scalarBound]
+  omega
+
+/-! ## The pushes of the pool -/
+
+theorem parses_pushScalars {params : LegacyParams} (hs : LegacySetupOK params) (i : Fin 4) :
+    Parses (legPushScalars params i) := by
+  refine parses_concatBytes fun s hs' => ?_
+  obtain ⟨x, -, rfl⟩ := List.mem_map.mp hs'
+  exact parses_push (by rw [hs.scalar_size]; decide)
+
+theorem parses_pushAux {params : LegacyParams} (hs : LegacySetupOK params) :
+    Parses (legPushAux params) := by
+  refine parses_concatBytes fun s hs' => ?_
+  obtain ⟨e, -, rfl⟩ := List.mem_map.mp hs'
+  exact (parses_push (by rw [hs.dummy_size]; decide)).append
+    (parses_push (by rw [hs.aux_size]; decide))
+
+theorem parses_legPool {params : LegacyParams} (hs : LegacySetupOK params)
+    (hN0 : params.Ns 0 + 2 < 2 ^ 31) : Parses (legPool params) :=
+  ((((((parses_pushScalars hs 0).append
+    ⟨_, parse_selectScalar hN0 (by omega) (by omega)⟩).append (parses_pushScalars hs 3)).append
+    (parses_pushScalars hs 2)).append (parses_pushScalars hs 1)).append
+    (parses_push (by decide))).append (parses_pushAux hs)
+
+theorem parses_legSlot {params : LegacyParams} {j : Fin 3}
+    (hsmall : params.zeta j + 3 * params.t j + 4 < 2 ^ 31) (hc : params.scalarBound j < 2 ^ 31)
+    (hD : params.D j.succ < 2 ^ 31) : Parses (legSlot params j) := by
+  have hpar : ∀ s ∈ (List.range (params.t j)).map (legAuxSelector params j), Parses s := by
+    intro s hs'
+    obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hs'
+    have hk' := List.mem_range.mp hk
+    exact parses_auxSelector (by omega) (by omega)
+  exact ((Parses.append ⟨_, parse_selectScalar (by omega) hc (by omega)⟩
+    ⟨_, parse_slotOpen (v := params.zeta j + 3 * params.t j + 3) (by omega)⟩).append
+    (parses_concatBytes hpar)).append (parses_multisig (by omega) hD)
+
+theorem scalList_getElem? (params : LegacyParams) (i : Fin 4) {d : ℕ} (h : d < params.Ns i) :
+    (scalList params i)[d]? = some (.scal ⟨i, ⟨d, h⟩⟩) := by
+  rw [scalList, List.getElem?_map, List.getElem?_eq_getElem (by simpa using h)]
+  simp
+
+theorem pushScalars_inv {params : LegacyParams} (hs : LegacySetupOK params) (i : Fin 4)
+    {S : Stack} {n pc pb : ℕ} {st' : ExecState}
+    (hrun : Runs ops ver script (legPushScalars params i) (mkSt S n pc pb) st') :
+    st' = mkSt ((scalList params i).map PoolItem.bytes ++ S) n
+      (pc + (legPushScalars params i).size) pb := by
+  have hpc := hrun.pc
+  have heq : legPushScalars params i = concatBytes
+      (((List.finRange (params.Ns i)).reverse.map (params.scalarCom i)).map encodePush) := by
+    unfold legPushScalars
+    rw [List.map_map]
+    rfl
+  rw [heq] at hrun
+  have h := runs_pushes_inv (fun b hb => by
+    obtain ⟨x, -, rfl⟩ := List.mem_map.mp hb
+    rw [hs.scalar_size]
+    decide) hrun
+  subst h
+  refine mkSt_eq ?_ rfl hpc rfl
+  rw [List.map_reverse, List.reverse_reverse, scalList, List.map_map]
+  rfl
+
+theorem reverse_flatMap_pair {α β : Type*} (f g : α → β) (l : List α) :
+    (l.reverse.flatMap fun e => [f e, g e]).reverse = l.flatMap fun e => [g e, f e] := by
+  induction l with
+  | nil => rfl
+  | cons a l ih =>
+    rw [List.reverse_cons, List.flatMap_append, List.reverse_append, ih]
+    rfl
+
+theorem concatBytes_map_pair {α : Type*} (f g : α → ByteArray) (l : List α) :
+    concatBytes (l.map fun e => f e ++ g e) = concatBytes (l.flatMap fun e => [f e, g e]) := by
+  induction l with
+  | nil => rfl
+  | cons a l ih =>
+    rw [List.map_cons, concatBytes_cons, ih, List.flatMap_cons, concatBytes_append,
+      concatBytes_cons, concatBytes_cons, concatBytes_nil]
+    apply byteArray_eq_of_data_eq
+    simp
+
+theorem pushAux_inv {params : LegacyParams} (hs : LegacySetupOK params)
+    {S : Stack} {n pc pb : ℕ} {st' : ExecState}
+    (hrun : Runs ops ver script (legPushAux params) (mkSt S n pc pb) st') :
+    st' = mkSt ((auxList params).map PoolItem.bytes ++ S) n (pc + (legPushAux params).size) pb := by
+  have hpc := hrun.pc
+  have heq : legPushAux params = concatBytes
+      (((List.finRange params.K).reverse.flatMap fun e =>
+        [params.dummySig e, params.auxCom e]).map encodePush) := by
+    unfold legPushAux
+    rw [concatBytes_map_pair, List.map_flatMap]
+    rfl
+  rw [heq] at hrun
+  have h := runs_pushes_inv (fun b hb => by
+    obtain ⟨e, -, hb'⟩ := List.mem_flatMap.mp hb
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hb'
+    rcases hb' with rfl | rfl
+    · rw [hs.dummy_size]; decide
+    · rw [hs.aux_size]; decide) hrun
+  subst h
+  refine mkSt_eq ?_ rfl hpc rfl
+  rw [reverse_flatMap_pair, auxList, List.map_flatMap]
+  rfl
+
+/-- The pool phase: slot 0 selects a scalar commitment that is the SHA-1 of `Σ₀`, and the pool
+of literals lies above `B₀` and `Σ₀`. -/
+theorem pool_inv {params : LegacyParams} (hs : LegacySetupOK params)
+    (hN0 : params.Ns 0 + 2 < 2 ^ 31)
+    {B Sg mi : ByteArray} {R : List ByteArray} {n pc pb : ℕ} {st' : ExecState}
+    (hrun : Runs ops ver script (legPool params) (mkSt (B :: Sg :: mi :: R) n pc pb) st') :
+    ∃ m0 n', natOf mi = some m0 ∧
+      (∀ h0 : min m0 (params.Ns 0 - 1) < params.Ns 0,
+        ops.sha1 Sg = params.scalarCom 0 ⟨min m0 (params.Ns 0 - 1), h0⟩) ∧
+      st' = mkSt ((legStartPool params (min m0 (params.Ns 0 - 1))).map PoolItem.bytes ++
+        B :: Sg :: R) n' (pc + (legPool params).size) pb := by
+  have hpc := hrun.pc
+  have hNp := hs.Ns_pos 0
+  have p0 := parses_pushScalars hs 0
+  have p1 := parses_pushScalars hs 1
+  have p2 := parses_pushScalars hs 2
+  have p3 := parses_pushScalars hs 3
+  have psel : Parses (legSelectScalar (params.Ns 0 + 2) (params.Ns 0 - 1) (params.Ns 0 + 1)) :=
+    ⟨_, parse_selectScalar hN0 (by omega) (by omega)⟩
+  have pfl : Parses (encodePush legFloor) := parses_push (by decide)
+  have paux := parses_pushAux hs
+  unfold legPool at hrun
+  obtain ⟨s6, hrun, h7⟩ := (Runs.append_iff (((((p0.append psel).append p3).append p2).append
+    p1).append pfl) paux).mp hrun
+  obtain ⟨s5, hrun, h6⟩ := (Runs.append_iff ((((p0.append psel).append p3).append p2).append
+    p1) pfl).mp hrun
+  obtain ⟨s4, hrun, h5⟩ := (Runs.append_iff (((p0.append psel).append p3).append p2) p1).mp hrun
+  obtain ⟨s3, hrun, h4⟩ := (Runs.append_iff ((p0.append psel).append p3) p2).mp hrun
+  obtain ⟨s2, hrun, h3⟩ := (Runs.append_iff (p0.append psel) p3).mp hrun
+  obtain ⟨s1, h1, h2⟩ := (Runs.append_iff p0 psel).mp hrun
+  obtain rfl := pushScalars_inv hs 0 h1
+  have hSL : ((scalList params 0).map PoolItem.bytes).length = params.Ns 0 := by
+    rw [List.length_map, length_scalList]
+  obtain ⟨y, m, d, X, Y, n1, hy, hm, hmin, hX, hY, hH, rfl⟩ :=
+    selectScalar_inv hN0 (by omega) (by omega) (by omega) h2
+  rw [getElem?_append_at (j := 2) (by omega)] at hy
+  simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hy
+  subst hy
+  rw [eraseIdx_append_at (j := 2) (by omega)] at hX hY h3
+  simp only [List.eraseIdx_cons_succ, List.eraseIdx_cons_zero] at hX hY h3
+  have hd : d < params.Ns 0 := by omega
+  have hdlt : d < ((scalList params 0).map PoolItem.bytes).length := by omega
+  rw [List.getElem?_append_left hdlt, List.getElem?_map, scalList_getElem? params 0 hd] at hX
+  rw [List.eraseIdx_append_of_lt_length hdlt] at hY h3
+  have hEl := length_eraseIdx_of_getElem? (List.getElem?_eq_getElem hdlt)
+  rw [getElem?_append_at (j := 1) (by omega)] at hY
+  simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hY
+  subst hY
+  have hm0 : 0 ≤ m := by omega
+  have hnat : natOf mi = some m.toNat := by simp [natOf, hm, hm0]
+  have hmin' : min m.toNat (params.Ns 0 - 1) = d := by omega
+  obtain rfl := pushScalars_inv hs 3 h3
+  obtain rfl := pushScalars_inv hs 2 h4
+  obtain rfl := pushScalars_inv hs 1 h5
+  obtain ⟨-, -, rfl⟩ := (runs_push_iff (b := legFloor) (by decide)).mp h6
+  obtain rfl := pushAux_inv hs h7
+  refine ⟨m.toNat, n1, hnat, fun h0 => ?_, ?_⟩
+  · rw [hH]
+    simp only [hmin'] at hX ⊢
+    exact (Option.some.inj hX).symm
+  · rw [hmin']
+    refine mkSt_eq ?_ rfl hpc rfl
+    simp [legStartPool, map_eraseIdx', PoolItem.bytes]
+
+/-! ## A slot on the items of the witness -/
+
+/-- The signature arguments of slot `j`'s multisig for the selected entries `es`, top first. -/
+def slotSigs (params : LegacyParams) (w : List ByteArray) (j : Fin 3)
+    (es : List (Fin params.K)) : List ByteArray :=
+  legShortSig params w j.succ ::
+    (es.reverse.map params.dummySig ++ [legScalarSig params w j.succ])
+
+/-- The public keys of slot `j`'s multisig, top first: `B`, the dummy keys, and `A`. -/
+def slotKeys (params : LegacyParams) (w : List ByteArray) (j : Fin 3) : List ByteArray :=
+  legKeyB params w j.succ ::
+    ((w.drop (legGroupStart params j + 2 * params.t j)).take (params.t j) ++
+      [legKeyA params w j.succ])
+
+theorem retOK_pair {B Sg : ByteArray} (hB : parseStrictDER B = none) (hBs : B.size ≠ 20)
+    (hB4 : 4 < B.size) (hSg : parseStrictDER Sg ≠ none) (hSg4 : 4 < Sg.size) : RetOK [B, Sg] := by
+  refine ⟨?_, [], B, Sg, rfl, hB4, hSg4, hSg⟩
+  intro i v hv hder
+  rcases i with _ | _ | i
+  · simp only [List.getElem?_cons_zero, Option.some.injEq] at hv
+    subst hv
+    exact absurd hB hder
+  · exact ⟨0, B, rfl, rfl, hBs⟩
+  · simp at hv
+
+theorem RetOK.snoc4 {Ret : List ByteArray} (h : RetOK Ret) {B A T Sg : ByteArray}
+    (hB : parseStrictDER B = none) (hA : parseStrictDER A = none) (hAs : A.size ≠ 20)
+    (hTs : T.size ≠ 20) (hT4 : 4 < T.size) (hSg : parseStrictDER Sg ≠ none) (hSg4 : 4 < Sg.size) :
+    RetOK (Ret ++ [B, A, T, Sg]) := by
+  refine ⟨?_, Ret ++ [B, A], T, Sg, by simp, hT4, hSg4, hSg⟩
+  intro i v hv hder
+  by_cases hi : i < Ret.length
+  · rw [List.getElem?_append_left hi] at hv
+    obtain ⟨i', v', rfl, hv', hsz⟩ := h.der_nbr i v hv hder
+    exact ⟨i', v', rfl, by rw [List.getElem?_append_left (by omega)]; exact hv', hsz⟩
+  · rw [List.getElem?_append_right (by omega)] at hv
+    obtain ⟨k, hk⟩ : ∃ k, i - Ret.length = k := ⟨_, rfl⟩
+    rw [hk] at hv
+    rcases k with _ | _ | _ | _ | k
+    · simp only [List.getElem?_cons_zero, Option.some.injEq] at hv
+      subst hv
+      exact absurd hB hder
+    · simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hv
+      subst hv
+      exact absurd hA hder
+    · refine ⟨i - 1, A, by omega, ?_, hAs⟩
+      rw [getElem?_append_at (j := 1) (by omega)]
+      rfl
+    · refine ⟨i - 1, T, by omega, ?_, hTs⟩
+      rw [getElem?_append_at (j := 2) (by omega)]
+      rfl
+    · simp at hv
+
+/-- What the selections of a slot do to the pool. -/
+theorem extractSlot_facts {params : LegacyParams} {j : Fin 3} {mi : ByteArray}
+    {I : List ByteArray} {pool pool' : List (PoolItem params)} {s : ScalarEntry params}
+    {es : List (Fin params.K)}
+    (h : extractSlot params j mi I pool = some (.inl (s, es, pool'))) :
+    es.length = I.length ∧ pool'.length + I.length + 1 = pool.length ∧ pool'.Sublist pool ∧
+      (PoolPairs pool → PoolPairs pool') ∧
+      (PoolItem.scal s :: (es.map PoolItem.dum ++ pool')).Perm pool ∧
+      ∃ i, i ≤ params.scalarBound j ∧ pool[i]? = some (.scal s) := by
+  obtain ⟨m, -, hsc, hsel⟩ := extractSlot_inl h
+  obtain ⟨h1, h2, h3, h4, h5⟩ := auxSel_facts hsel
+  have hlen := length_eraseIdx_of_getElem? hsc
+  refine ⟨h1, by omega, h3.trans (List.eraseIdx_sublist _ _),
+    fun hP => h4 (hP.eraseIdx fun e => by rw [hsc]; simp), ?_, _, Nat.min_le_right _ _, hsc⟩
+  exact (h5.cons _).trans (perm_cons_eraseIdx hsc)
+
+/-- An accepting run of auxiliary slot `j` at its place in the witness. -/
+theorem slot_step {params : LegacyParams} (hs : LegacySetupOK params) (hK : params.K ≤ 10000)
+    (hN : ∀ i, params.Ns i ≤ 10000)
+    (hsha : ∀ b, (ops.sha1 b).size = 20) (hash20 : ∀ (j : Fin 3) U, (legAuxHash ops j U).size = 20)
+    {w : List ByteArray} (hw : w.length = params.expectedStackLen) (j : Fin 3)
+    {pool : List (PoolItem params)} {Ret : List ByteArray}
+    (hRet : RetOK Ret) (hRl : Ret.length = 2 + 4 * (j : ℕ))
+    (hpl : pool.length = params.poolLen j) (hPairs : PoolPairs pool)
+    {n pc pb : ℕ} {st' : ExecState}
+    (hrun : Runs ops ver script (legSlot params j)
+      (mkSt (pool.map PoolItem.bytes ++ (Ret ++ w.drop (legGroupStart params j))) n pc pb) st') :
+    (∃ e, extractSlot params j (legScalarIdx params w j.succ) (legIdxRun params w j) pool =
+        some (.inr e) ∧ ops.sha1 (legScalarSig params w j.succ) = params.auxCom e) ∨
+    ∃ s es pool' n',
+      extractSlot params j (legScalarIdx params w j.succ) (legIdxRun params w j) pool =
+        some (.inl (s, es, pool')) ∧
+      ops.sha1 (legScalarSig params w j.succ) = params.scalarComAt s ∧
+      (∀ m e, es[m]? = some e → legAuxHash ops j (w.getD
+        (legGroupStart params j + params.t j + (params.t j - 1 - m)) ByteArray.empty) =
+          params.auxCom e) ∧
+      (legShortSig params w j.succ).size = params.D j.succ ∧
+      checkMultisigLoop ops ver (multisigScriptCode ver script pb (slotSigs params w j es))
+        (slotSigs params w j es) (slotKeys params w j) = some true ∧
+      RetOK (Ret ++ [legKeyB params w j.succ, legKeyA params w j.succ,
+        legShortSig params w j.succ, legScalarSig params w j.succ]) ∧
+      st' = mkSt (pool'.map PoolItem.bytes ++ ((Ret ++ [legKeyB params w j.succ,
+        legKeyA params w j.succ, legShortSig params w j.succ, legScalarSig params w j.succ]) ++
+          w.drop (legGroupStart params ((j : ℕ) + 1)))) n' (pc + (legSlot params j).size) pb := by
+  obtain ⟨hg1, hg2, hp1, hp2, hp3⟩ := slot_numbers hs j
+  obtain ⟨hsm1, -⟩ := slot_small hs hK hN j
+  have hD : params.D j.succ < 2 ^ 31 := by
+    have := hs.D_le j.succ
+    have hmax : MAX_PUSH = 520 := rfl
+    omega
+  have hlen : legGroupStart params j + 3 * params.t j + 5 ≤ w.length := by omega
+  have hsplit := drop_group w (legGroupStart params j) (params.t j) ByteArray.empty hlen
+  have hB : w.getD (legGroupStart params j + 3 * params.t j) ByteArray.empty =
+      legKeyB params w j.succ := by rw [legKeyB, Fin.cases_succ]
+  have hA : w.getD (legGroupStart params j + 3 * params.t j + 1) ByteArray.empty =
+      legKeyA params w j.succ := by rw [legKeyA, Fin.cases_succ]
+  have hT : w.getD (legGroupStart params j + 3 * params.t j + 2) ByteArray.empty =
+      legShortSig params w j.succ := by rw [legShortSig, Fin.cases_succ]
+  have hSg : w.getD (legGroupStart params j + 3 * params.t j + 3) ByteArray.empty =
+      legScalarSig params w j.succ := by rw [legScalarSig, legScalarSigPos, Fin.cases_succ]
+  have hmi : w.getD (legGroupStart params j + 3 * params.t j + 4) ByteArray.empty =
+      legScalarIdx params w j.succ := by rw [legScalarIdx, Fin.cases_succ]
+  rw [hsplit, hB, hA, hT, hSg, hmi] at hrun
+  have hIl : ((w.drop (legGroupStart params j)).take (params.t j)).length = params.t j :=
+    length_take_drop w (by omega)
+  have hOl : ((w.drop (legGroupStart params j + params.t j)).take (params.t j)).length =
+      params.t j := length_take_drop w (by omega)
+  have hPl : ((w.drop (legGroupStart params j + 2 * params.t j)).take (params.t j)).length =
+      params.t j := length_take_drop w (by omega)
+  rcases slot_inv hs hsha (hash20 j) hRet hIl hOl hPl (by rw [LegacyParams.zeta]; omega) hPairs
+    (by omega) (by omega) hsm1 hD hrun with ⟨e, hex, hsh⟩ |
+    ⟨s, es, pool', n', hex, hsh, hopen, hTsz, hcm, rfl⟩
+  · exact Or.inl ⟨e, hex, hsh⟩
+  right
+  obtain ⟨hesl, -⟩ := extractSlot_facts hex
+  have hkl : (slotSigs params w j es).length = (slotKeys params w j).length := by
+    simp only [slotSigs, slotKeys, List.length_cons, List.length_append, List.length_map,
+      List.length_reverse, List.length_nil]
+    omega
+  obtain ⟨k0, hk0, hc0⟩ := checkMultisigLoop_all' hkl hcm (i := 0)
+    (s := legShortSig params w j.succ) rfl
+  obtain rfl : legKeyB params w j.succ = k0 := Option.some.inj hk0
+  have hlast : (slotSigs params w j es)[params.t j + 1]? =
+      some (legScalarSig params w j.succ) := by
+    rw [slotSigs, List.getElem?_cons_succ, getElem?_append_at (j := 0)
+      (by rw [List.length_map, List.length_reverse]; omega)]
+    rfl
+  obtain ⟨k1, hk1, hc1⟩ := checkMultisigLoop_all' hkl hcm hlast
+  have hlastK : (slotKeys params w j)[params.t j + 1]? = some (legKeyA params w j.succ) := by
+    rw [slotKeys, List.getElem?_cons_succ, getElem?_append_at (j := 0) (by omega)]
+    rfl
+  obtain rfl : legKeyA params w j.succ = k1 := Option.some.inj (hlastK.symm.trans hk1)
+  have hd0 := checkSig_true_der hc0
+  have hd1 := checkSig_true_der hc1
+  have hne := hs.D_ne j.succ
+  refine ⟨s, es, pool', n', hex, hsh, ?_, hTsz, hcm,
+    hRet.snoc4 hd0.2.2.2.2.1 hd1.2.2.2.2.1 (by omega) (by omega) (by omega) hd1.1 (by omega), ?_⟩
+  · intro m e hm
+    have hm' : m < es.length := (List.getElem?_eq_some_iff.mp hm).1
+    rw [← getD_take_drop w (legGroupStart params j + params.t j) (params.t j)
+      (i := params.t j - 1 - m) (by omega)]
+    exact hopen m e hm
+  · rw [hg1]
+
+/-! ## The selections of the extractor are distinct and eligible -/
+
+/-- A number that separates the lists of the pool: the list of a scalar commitment, `4` for the
+floor and `5` for the auxiliary list. -/
+def PoolItem.tag {params : LegacyParams} : PoolItem params → ℕ
+  | .com _ => 5
+  | .dum _ => 5
+  | .floor => 4
+  | .scal s => s.slot
+
+theorem tag_scalList {params : LegacyParams} {i : Fin 4} {x : PoolItem params}
+    (h : x ∈ scalList params i) : x.tag = i := by
+  obtain ⟨k, rfl⟩ := mem_scalList.mp h
+  rfl
+
+theorem tag_auxList {params : LegacyParams} {x : PoolItem params} (h : x ∈ auxList params) :
+    x.tag = 5 := by
+  obtain ⟨e, rfl | rfl⟩ := mem_auxList.mp h <;> rfl
+
+theorem nodup_scalList (params : LegacyParams) (i : Fin 4) : (scalList params i).Nodup :=
+  (List.nodup_finRange _).map fun a b h => by simpa using h
+
+theorem nodup_auxList (params : LegacyParams) : (auxList params).Nodup := by
+  unfold auxList
+  rw [List.nodup_flatMap]
+  refine ⟨fun e _ => by simp, (List.nodup_finRange _).imp ?_⟩
+  intro a b hab x hx hy
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hx hy
+  rcases hx with rfl | rfl <;> rcases hy with h | h <;> cases h <;> exact hab rfl
+
+/-- The pool together with slot 0's commitment has no repeated item. -/
+theorem nodup_startPool (params : LegacyParams) {q0 : ℕ} (h0 : q0 < params.Ns 0) :
+    (PoolItem.scal ⟨0, ⟨q0, h0⟩⟩ :: legStartPool params q0).Nodup := by
+  have hq := scalList_getElem? params 0 h0
+  have h0nd : (PoolItem.scal ⟨0, ⟨q0, h0⟩⟩ :: (scalList params 0).eraseIdx q0).Nodup :=
+    (perm_cons_eraseIdx hq).nodup_iff.mpr (nodup_scalList params 0)
+  have hperm : (PoolItem.scal ⟨0, ⟨q0, h0⟩⟩ :: legStartPool params q0).Perm
+      ((auxList params ++ (PoolItem.floor :: (scalList params 1 ++
+        (scalList params 2 ++ scalList params 3)))) ++
+        (PoolItem.scal ⟨0, ⟨q0, h0⟩⟩ :: (scalList params 0).eraseIdx q0)) := by
+    have heq : legStartPool params q0 = (auxList params ++ (PoolItem.floor ::
+        (scalList params 1 ++ (scalList params 2 ++ scalList params 3)))) ++
+        (scalList params 0).eraseIdx q0 := by
+      simp [legStartPool]
+    rw [heq]
+    exact List.perm_middle.symm
+  refine hperm.nodup_iff.mpr ?_
+  have t3 : ∀ x ∈ scalList params 3, x.tag = 3 := fun x h => tag_scalList h
+  have t2 : ∀ x ∈ scalList params 2, x.tag = 2 := fun x h => tag_scalList h
+  have t1 : ∀ x ∈ scalList params 1, x.tag = 1 := fun x h => tag_scalList h
+  have t23 : ∀ x ∈ scalList params 2 ++ scalList params 3, 2 ≤ x.tag ∧ x.tag ≤ 3 := by
+    intro x hx
+    rcases List.mem_append.mp hx with h | h
+    · have := t2 x h
+      omega
+    · have := t3 x h
+      omega
+  have t123 : ∀ x ∈ scalList params 1 ++ (scalList params 2 ++ scalList params 3),
+      1 ≤ x.tag ∧ x.tag ≤ 3 := by
+    intro x hx
+    rcases List.mem_append.mp hx with h | h
+    · have := t1 x h
+      omega
+    · have := t23 x h
+      omega
+  have tF : ∀ x ∈ PoolItem.floor :: (scalList params 1 ++
+      (scalList params 2 ++ scalList params 3)), 1 ≤ x.tag ∧ x.tag ≤ 4 := by
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | h
+    · show 1 ≤ 4 ∧ 4 ≤ 4
+      omega
+    · have := t123 x h
+      omega
+  have tA : ∀ x ∈ auxList params ++ (PoolItem.floor :: (scalList params 1 ++
+      (scalList params 2 ++ scalList params 3))), 1 ≤ x.tag := by
+    intro x hx
+    rcases List.mem_append.mp hx with h | h
+    · rw [tag_auxList h]
+      omega
+    · exact (tF x h).1
+  have tB : ∀ x ∈ PoolItem.scal ⟨0, ⟨q0, h0⟩⟩ :: (scalList params 0).eraseIdx q0,
+      x.tag = 0 := by
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | h
+    · rfl
+    · exact tag_scalList ((List.eraseIdx_sublist _ _).subset h)
+  refine List.Nodup.append ?_ h0nd fun x hA hB => by
+    have := tA x hA
+    have := tB x hB
+    omega
+  refine (nodup_auxList params).append (List.nodup_cons.mpr ⟨fun h => ?_, ?_⟩) fun x hA hB => by
+    have := tag_auxList hA
+    have := tF x hB
+    omega
+  · have h43 : 4 ≤ 3 := (t123 _ h).2
+    omega
+  · exact (nodup_scalList params 1).append ((nodup_scalList params 2).append
+      (nodup_scalList params 3) fun x hA hB => by
+        have := t2 x hA
+        have := t3 x hB
+        omega) fun x hA hB => by
+        have := t1 x hA
+        have := t23 x hB
+        omega
+
+/-- A scalar commitment near the top of the start pool belongs to an early list. -/
+theorem startPool_scal {params : LegacyParams} {q0 i : ℕ} {s : ScalarEntry params}
+    (h : (legStartPool params q0)[i]? = some (.scal s)) :
+    (i ≤ 2 * params.K + params.Ns 1 → s.slot = 1) ∧
+    (i ≤ 2 * params.K + params.Ns 1 + params.Ns 2 → s.slot = 1 ∨ s.slot = 2) := by
+  unfold legStartPool at h
+  rw [List.getElem?_append] at h
+  split at h
+  · obtain ⟨e, he | he⟩ := mem_auxList.mp (List.mem_of_getElem? h) <;> cases he
+  rename_i hi
+  rw [length_auxList] at hi h
+  obtain ⟨k, hk⟩ : ∃ k, i - 2 * params.K = k := ⟨_, rfl⟩
+  rw [hk] at h
+  rcases k with _ | k
+  · simp at h
+  rw [List.getElem?_cons_succ, List.getElem?_append] at h
+  split at h
+  · obtain ⟨x, hx⟩ := mem_scalList.mp (List.mem_of_getElem? h)
+    cases hx
+    exact ⟨fun _ => rfl, fun _ => Or.inl rfl⟩
+  rename_i h1
+  rw [length_scalList] at h1 h
+  rw [List.getElem?_append] at h
+  split at h
+  · obtain ⟨x, hx⟩ := mem_scalList.mp (List.mem_of_getElem? h)
+    cases hx
+    exact ⟨fun hle => absurd hle (by omega), fun _ => Or.inr rfl⟩
+  rename_i h2
+  rw [length_scalList] at h2
+  exact ⟨fun hle => absurd hle (by omega), fun hle => absurd hle (by omega)⟩
+
+/-- The scalar commitments of the four slots are distinct and eligible, and no auxiliary entry
+is opened twice. -/
+theorem selection_facts {params : LegacyParams} (hs : LegacySetupOK params) {q0 : ℕ}
+    (h0 : q0 < params.Ns 0) {mi1 mi2 mi3 : ByteArray} {I1 I2 I3 : List ByteArray}
+    {s1 s2 s3 : ScalarEntry params} {es1 es2 es3 : List (Fin params.K)}
+    {p1 p2 p3 : List (PoolItem params)} (hI1 : I1.length = params.t 0)
+    (h1 : extractSlot params 0 mi1 I1 (legStartPool params q0) = some (.inl (s1, es1, p1)))
+    (h2 : extractSlot params 1 mi2 I2 p1 = some (.inl (s2, es2, p2)))
+    (h3 : extractSlot params 2 mi3 I3 p2 = some (.inl (s3, es3, p3))) :
+    Function.Injective (![⟨0, ⟨q0, h0⟩⟩, s1, s2, s3] : Fin 4 → ScalarEntry params) ∧
+    (∀ i : Fin 4, ((![⟨0, ⟨q0, h0⟩⟩, s1, s2, s3] : Fin 4 → ScalarEntry params) i).slot ≤ i) ∧
+    (es1 ++ (es2 ++ es3)).Nodup := by
+  obtain ⟨-, hl1, hsub1, -, hperm1, i1, hi1, hsc1⟩ := extractSlot_facts h1
+  obtain ⟨-, -, -, -, hperm2, i2, hi2, hsc2⟩ := extractSlot_facts h2
+  obtain ⟨-, -, -, -, hperm3, -⟩ := extractSlot_facts h3
+  have hbig : (PoolItem.scal ⟨0, ⟨q0, h0⟩⟩ :: PoolItem.scal s1 :: (es1.map PoolItem.dum ++
+      (PoolItem.scal s2 :: (es2.map PoolItem.dum ++ (PoolItem.scal s3 ::
+        (es3.map PoolItem.dum ++ p3)))))).Nodup := by
+    refine (List.Perm.nodup_iff ?_).mpr (nodup_startPool params h0)
+    refine List.Perm.cons _ (List.Perm.trans ?_ hperm1)
+    refine List.Perm.cons _ (List.Perm.append_left _ (List.Perm.trans ?_ hperm2))
+    exact List.Perm.cons _ (List.Perm.append_left _ hperm3)
+  have hsubS : List.Sublist [PoolItem.scal ⟨0, ⟨q0, h0⟩⟩, PoolItem.scal s1, PoolItem.scal s2,
+      PoolItem.scal s3] (PoolItem.scal ⟨0, ⟨q0, h0⟩⟩ :: PoolItem.scal s1 ::
+        (es1.map PoolItem.dum ++ (PoolItem.scal s2 :: (es2.map PoolItem.dum ++
+          (PoolItem.scal s3 :: (es3.map PoolItem.dum ++ p3)))))) :=
+    .cons_cons _ (.cons_cons _ ((List.Sublist.cons_cons _
+      ((List.Sublist.cons_cons _ (List.nil_sublist _)).trans
+        (List.sublist_append_right _ _))).trans (List.sublist_append_right _ _)))
+  have hsubE : List.Sublist
+      (es1.map PoolItem.dum ++ (es2.map PoolItem.dum ++ es3.map PoolItem.dum))
+      (PoolItem.scal ⟨0, ⟨q0, h0⟩⟩ :: PoolItem.scal s1 ::
+        (es1.map PoolItem.dum ++ (PoolItem.scal s2 :: (es2.map PoolItem.dum ++
+          (PoolItem.scal s3 :: (es3.map PoolItem.dum ++ p3)))))) :=
+    .cons _ (.cons _ ((List.Sublist.refl _).append (.cons _ ((List.Sublist.refl _).append
+      (.cons _ (List.sublist_append_left _ _))))))
+  have hndS : ([⟨0, ⟨q0, h0⟩⟩, s1, s2, s3] : List (ScalarEntry params)).Nodup :=
+    List.Nodup.of_map PoolItem.scal (hbig.sublist hsubS)
+  have hs1 : s1.slot = 1 := by
+    refine (startPool_scal hsc1).1 ?_
+    slot_arith
+  have hs2 : s2.slot = 1 ∨ s2.slot = 2 := by
+    obtain ⟨i', hi', hsc'⟩ := sublist_getElem? hsub1 hsc2
+    refine (startPool_scal hsc').2 ?_
+    have ht := hs.t_le
+    have hn1 := hs.Ns_pos 1
+    slot_arith
+  refine ⟨?_, ?_, ?_⟩
+  · refine List.nodup_ofFn.mp ?_
+    rw [show List.ofFn (![⟨0, ⟨q0, h0⟩⟩, s1, s2, s3] : Fin 4 → ScalarEntry params) =
+      [⟨0, ⟨q0, h0⟩⟩, s1, s2, s3] from rfl]
+    exact hndS
+  · intro i
+    match i with
+    | 0 => exact le_refl _
+    | 1 =>
+      show s1.slot ≤ 1
+      rw [hs1]
+    | 2 =>
+      show s2.slot ≤ 2
+      rcases hs2 with h | h
+      · rw [h]
+        decide
+      · rw [h]
+    | 3 => exact Fin.le_last _
+  · refine List.Nodup.of_map PoolItem.dum ?_
+    rw [List.map_append, List.map_append]
+    exact hbig.sublist hsubE
+
+theorem aux_inj_disj {K : ℕ} {t : Fin 3 → ℕ} (ess : Fin 3 → List (Fin K))
+    (hl : ∀ j, (ess j).length = t j) (hnd : (ess 0 ++ (ess 1 ++ ess 2)).Nodup) :
+    (∀ j, Function.Injective fun m : Fin (t j) => (ess j)[m.val]'(by rw [hl j]; exact m.isLt)) ∧
+    ∀ j₁ j₂, j₁ ≠ j₂ → Disjoint
+      (Finset.univ.image fun m : Fin (t j₁) => (ess j₁)[m.val]'(by rw [hl j₁]; exact m.isLt))
+      (Finset.univ.image fun m : Fin (t j₂) => (ess j₂)[m.val]'(by rw [hl j₂]; exact m.isLt)) := by
+  obtain ⟨nd0, nd12, d0⟩ := List.nodup_append.mp hnd
+  obtain ⟨nd1, nd2, d12⟩ := List.nodup_append.mp nd12
+  have nd : ∀ j, (ess j).Nodup := fun j => by
+    match j with
+    | 0 => exact nd0
+    | 1 => exact nd1
+    | 2 => exact nd2
+  have key : ∀ j₁ j₂ : Fin 3, j₁ ≠ j₂ → ∀ e, e ∈ ess j₁ → e ∈ ess j₂ → False := by
+    intro j₁ j₂ hne e h1 h2
+    fin_cases j₁ <;> fin_cases j₂ <;> first
+      | exact absurd rfl hne
+      | exact d0 e h1 e (List.mem_append_left _ h2) rfl
+      | exact d0 e h1 e (List.mem_append_right _ h2) rfl
+      | exact d12 e h1 e h2 rfl
+      | exact d0 e h2 e (List.mem_append_left _ h1) rfl
+      | exact d0 e h2 e (List.mem_append_right _ h1) rfl
+      | exact d12 e h2 e h1 rfl
+  refine ⟨fun j a b hab => Fin.ext ((nd j).getElem_inj_iff.mp hab), fun j₁ j₂ hne => ?_⟩
+  rw [Finset.disjoint_left]
+  intro e h1 h2
+  obtain ⟨m1, -, rfl⟩ := Finset.mem_image.mp h1
+  obtain ⟨m2, -, hm2⟩ := Finset.mem_image.mp h2
+  exact key j₁ j₂ hne _ (List.getElem_mem _) (hm2 ▸ List.getElem_mem _)
+
+theorem finRange_reverse_map_getElem {α β : Type*} (f : α → β) (l : List α) {t : ℕ}
+    (h : l.length = t) :
+    (List.finRange t).reverse.map (fun m => f (l[m.val]'(by rw [h]; exact m.isLt))) =
+      l.reverse.map f := by
+  subst h
+  rw [List.map_reverse, List.map_reverse]
+  congr 1
+  apply List.ext_getElem <;> simp
+
+theorem slotSigs_eq (params : LegacyParams) (w : List ByteArray) (j : Fin 3)
+    (es : List (Fin params.K)) (h : es.length = params.t j) :
+    slotSigs params w j es =
+      legMultisigSigList params w j (fun m => es[m.val]'(by rw [h]; exact m.isLt)) := by
+  unfold slotSigs legMultisigSigList
+  rw [finRange_reverse_map_getElem params.dummySig es h]
+  rfl
+
+/-! ## What an accepting run establishes
+
+The statements of this section are about the checks of the interpreter (`checkSig`,
+`checkMultisigLoop`) and the hash equalities it tests. No property of the hash functions or of
+ECDSA enters. -/
+
+/-- The checks of auxiliary slot `j` with scalar commitment `s` and auxiliary entries `es`. -/
+structure SlotRun (ops : CryptoOps) (ver : SigVersion) (script : ByteArray)
+    (params : LegacyParams) (w : List ByteArray) (j : Fin 3) (s : ScalarEntry params)
+    (es : List (Fin params.K)) : Prop where
+  len : es.length = params.t j
+  scalar : ops.sha1 (legScalarSig params w j.succ) = params.scalarComAt s
+  opens : ∀ m e, es[m]? = some e → legAuxHash ops j (w.getD
+    (legGroupStart params j + params.t j + (params.t j - 1 - m)) ByteArray.empty) =
+      params.auxCom e
+  short : (legShortSig params w j.succ).size = params.D j.succ
+  multi : checkMultisigLoop ops ver
+    (multisigScriptCode ver script (legOffsetV params) (slotSigs params w j es))
+    (slotSigs params w j es) (slotKeys params w j) = some true
+  lateH : checkSig ops ver
+    (singleSigScriptCode ver script (legOffsetY params j) (legScalarSig params w j.succ))
+    (legScalarSig params w j.succ) (legKeyB params w j.succ) = some true
+  lateT : checkSig ops ver
+    (singleSigScriptCode ver script (legOffsetY params j) (legShortSig params w j.succ))
+    (legShortSig params w j.succ) (legKeyA params w j.succ) = some true
+
+/-- The checks of an accepting run whose selections are the certificate `c`. -/
+structure LegacyRun (ops : CryptoOps) (ver : SigVersion) (script : ByteArray)
+    (params : LegacyParams) (w : List ByteArray) (c : LegacyCert params) : Prop where
+  init_len : w.length = params.expectedStackLen
+  ord : checkSig ops ver (singleSigScriptCode ver script 0 (legOrdSig w)) (legOrdSig w)
+    params.pub = some true
+  s0_HA : checkSig ops ver (singleSigScriptCode ver script 0 (legScalarSig params w 0))
+    (legScalarSig params w 0) (legKeyA params w 0) = some true
+  s0_TB : checkSig ops ver (singleSigScriptCode ver script 0 (legShortSig params w 0))
+    (legShortSig params w 0) (legKeyB params w 0) = some true
+  s0_TA : checkSig ops ver
+    (singleSigScriptCode ver script (legOffsetV params) (legShortSig params w 0))
+    (legShortSig params w 0) (legKeyA params w 0) = some true
+  s0_HB : checkSig ops ver
+    (singleSigScriptCode ver script (legOffsetV params) (legScalarSig params w 0))
+    (legScalarSig params w 0) (legKeyB params w 0) = some true
+  s0_short : (legShortSig params w 0).size = params.D 0
+  scalar_hash : ∀ i : Fin 4,
+    ops.sha1 (legScalarSig params w i) = params.scalarComAt (c.scalarSlot i)
+  aux_open : ∀ (j : Fin 3) (m : Fin (params.t j)),
+    legAuxHash ops j (legAuxOpen params w j m) = params.auxCom (c.auxEntries j m)
+  short : ∀ j : Fin 3, (legShortSig params w j.succ).size = params.D j.succ
+  multi : ∀ j : Fin 3, checkMultisigLoop ops ver
+    (multisigScriptCode ver script (legOffsetV params) (legMultisigSigs params w c j))
+    (legMultisigSigs params w c j) (slotKeys params w j) = some true
+  lateH : ∀ j : Fin 3, checkSig ops ver
+    (singleSigScriptCode ver script (legOffsetY params j) (legScalarSig params w j.succ))
+    (legScalarSig params w j.succ) (legKeyB params w j.succ) = some true
+  lateT : ∀ j : Fin 3, checkSig ops ver
+    (singleSigScriptCode ver script (legOffsetY params j) (legShortSig params w j.succ))
+    (legShortSig params w j.succ) (legKeyA params w j.succ) = some true
+  scalar_inj : Function.Injective c.scalarSlot
+  scalar_elig : ∀ i : Fin 4, (c.scalarSlot i).slot ≤ i
+  aux_inj : ∀ j : Fin 3, Function.Injective (c.auxEntries j)
+  aux_disj : ∀ j₁ j₂ : Fin 3, j₁ ≠ j₂ → Disjoint (c.auxChoice j₁) (c.auxChoice j₂)
+
+/-- The certificate of the selections of the four slots, with the checks of the run. -/
+theorem LegacyRun.of_slots {params : LegacyParams} {w : List ByteArray}
+    {S : Fin 4 → ScalarEntry params} {ess : Fin 3 → List (Fin params.K)}
+    (init_len : w.length = params.expectedStackLen)
+    (ord : checkSig ops ver (singleSigScriptCode ver script 0 (legOrdSig w)) (legOrdSig w)
+      params.pub = some true)
+    (s0_HA : checkSig ops ver (singleSigScriptCode ver script 0 (legScalarSig params w 0))
+      (legScalarSig params w 0) (legKeyA params w 0) = some true)
+    (s0_TB : checkSig ops ver (singleSigScriptCode ver script 0 (legShortSig params w 0))
+      (legShortSig params w 0) (legKeyB params w 0) = some true)
+    (s0_TA : checkSig ops ver
+      (singleSigScriptCode ver script (legOffsetV params) (legShortSig params w 0))
+      (legShortSig params w 0) (legKeyA params w 0) = some true)
+    (s0_HB : checkSig ops ver
+      (singleSigScriptCode ver script (legOffsetV params) (legScalarSig params w 0))
+      (legScalarSig params w 0) (legKeyB params w 0) = some true)
+    (s0_short : (legShortSig params w 0).size = params.D 0)
+    (hS0 : ops.sha1 (legScalarSig params w 0) = params.scalarComAt (S 0))
+    (hslots : ∀ j : Fin 3, SlotRun ops ver script params w j (S j.succ) (ess j))
+    (hinj : Function.Injective S) (helig : ∀ i, (S i).slot ≤ i)
+    (hnd : (ess 0 ++ (ess 1 ++ ess 2)).Nodup) :
+    ∃ c, mkLegacyCert params S ess = some c ∧ LegacyRun ops ver script params w c := by
+  have hlen : ∀ j, (ess j).length = params.t j := fun j => (hslots j).len
+  obtain ⟨hai, had⟩ := aux_inj_disj ess hlen hnd
+  refine ⟨{ scalarSlot := S
+            auxEntries := fun j m => (ess j)[m.val]'(by rw [hlen j]; exact m.isLt) }, ?_, ?_⟩
+  · unfold mkLegacyCert
+    rw [dite_eq_left hlen]
+  · exact {
+      init_len := init_len
+      ord := ord
+      s0_HA := s0_HA
+      s0_TB := s0_TB
+      s0_TA := s0_TA
+      s0_HB := s0_HB
+      s0_short := s0_short
+      scalar_hash := fun i => by
+        refine Fin.cases ?_ (fun j => ?_) i
+        · exact hS0
+        · exact (hslots j).scalar
+      aux_open := fun j m => (hslots j).opens m.val _ (List.getElem?_eq_getElem _)
+      short := fun j => (hslots j).short
+      multi := fun j => by
+        have h := (hslots j).multi
+        rw [slotSigs_eq params w j (ess j) (hlen j)] at h
+        exact h
+      lateH := fun j => (hslots j).lateH
+      lateT := fun j => (hslots j).lateT
+      scalar_inj := hinj
+      scalar_elig := helig
+      aux_inj := hai
+      aux_disj := had }
+
+theorem scalarSig_mem {params : LegacyParams} (hs : LegacySetupOK params) {w : List ByteArray}
+    (hw : w.length = params.expectedStackLen) (j : Fin 3) :
+    legScalarSig params w j.succ ∈ w := by
+  obtain ⟨h1, h2, -⟩ := slot_numbers hs j
+  rw [legScalarSig, legScalarSigPos, Fin.cases_succ]
+  exact getD_mem (by omega) _
+
+theorem legGroupStart_three (params : LegacyParams) :
+    legGroupStart params 3 = params.expectedStackLen := by
+  simp only [legGroupStart, auxUsed_three, LegacyParams.expectedStackLen]
+
+/-- The pool after an ordinary slot. -/
+theorem slot_pool_next {params : LegacyParams} (hs : LegacySetupOK params) {w : List ByteArray}
+    (hw : w.length = params.expectedStackLen) (j : Fin 3)
+    {pool pool' : List (PoolItem params)} {s : ScalarEntry params} {es : List (Fin params.K)}
+    (hpl : pool.length = params.poolLen j) (hPairs : PoolPairs pool)
+    (hex : extractSlot params j (legScalarIdx params w j.succ) (legIdxRun params w j) pool =
+      some (.inl (s, es, pool'))) :
+    es.length = params.t j ∧ pool'.length = params.poolLen ((j : ℕ) + 1) ∧ PoolPairs pool' := by
+  obtain ⟨hg1, hg2, hp1, -⟩ := slot_numbers hs j
+  obtain ⟨h1, h2, -, h4, -⟩ := extractSlot_facts hex
+  have hIl : (legIdxRun params w j).length = params.t j := length_take_drop w (by omega)
+  exact ⟨by omega, by omega, h4 hPairs⟩
+
+/-- The script is the sequence of its blocks. -/
+theorem legacy_run_split {params : LegacyParams}
+    (pH : Parses (legHead params)) (pB : Parses (legSlot0Before (params.D 0)))
+    (pP : Parses (legPool params)) (pS : ∀ j, Parses (legSlot params j))
+    (pL : ∀ j, Parses (legLateBody params j)) {st st' : ExecState}
+    (h : Runs ops ver script (legacyFourScript params) st st') :
+    ∃ a1 a2 a3 a4 a5 a6 a7 a8 b0 c0 b1 c1 b2,
+      Runs ops ver script (legHead params) st a1 ∧
+      Runs ops ver script (legSlot0Before (params.D 0)) a1 a2 ∧
+      Runs ops ver script (ByteArray.mk #[OP_CODESEPARATOR]) a2 a3 ∧
+      Runs ops ver script legSlot0After a3 a4 ∧
+      Runs ops ver script (legPool params) a4 a5 ∧
+      Runs ops ver script (legSlot params 0) a5 a6 ∧
+      Runs ops ver script (legSlot params 1) a6 a7 ∧
+      Runs ops ver script (legSlot params 2) a7 a8 ∧
+      Runs ops ver script (ByteArray.mk #[OP_CODESEPARATOR]) a8 b0 ∧
+      Runs ops ver script (legLateBody params 0) b0 c0 ∧
+      Runs ops ver script (ByteArray.mk #[OP_CODESEPARATOR]) c0 b1 ∧
+      Runs ops ver script (legLateBody params 1) b1 c1 ∧
+      Runs ops ver script (ByteArray.mk #[OP_CODESEPARATOR]) c1 b2 ∧
+      Runs ops ver script (legLateBody params 2) b2 st' := by
+  have pSep : Parses (ByteArray.mk #[OP_CODESEPARATOR]) :=
+    parses_ops [OP_CODESEPARATOR] (by decide)
+  have pA : Parses legSlot0After :=
+    parses_ops [OP_CHECKSIGVERIFY, OP_2DUP, OP_CHECKSIGVERIFY] (by decide)
+  have pLate : ∀ j, Parses (legLate params j) := fun j => pSep.append (pL j)
+  have pPre : Parses (legPreV params) := (pH.append pB).append pSep
+  have pMid : Parses (legMid params) :=
+    (((pA.append pP).append (pS 0)).append (pS 1)).append (pS 2)
+  have pL12 : Parses (legLate params 1 ++ legLate params 2) := (pLate 1).append (pLate 2)
+  have pL012 : Parses (legLate params 0 ++ (legLate params 1 ++ legLate params 2)) :=
+    (pLate 0).append pL12
+  obtain ⟨a3, hPre, hV⟩ := (Runs.append_iff pPre (pMid.append pL012)).mp h
+  obtain ⟨a8, hMid, hLates⟩ := (Runs.append_iff pMid pL012).mp hV
+  obtain ⟨c0, hL0, hL12⟩ := (Runs.append_iff (pLate 0) pL12).mp hLates
+  obtain ⟨c1, hL1, hL2⟩ := (Runs.append_iff (pLate 1) (pLate 2)).mp hL12
+  obtain ⟨a2, hHB, hS⟩ := (Runs.append_iff (pH.append pB) pSep).mp hPre
+  obtain ⟨a1, hH, hB⟩ := (Runs.append_iff pH pB).mp hHB
+  obtain ⟨a7, hM3, hS2⟩ :=
+    (Runs.append_iff (((pA.append pP).append (pS 0)).append (pS 1)) (pS 2)).mp hMid
+  obtain ⟨a6, hM2, hS1⟩ := (Runs.append_iff ((pA.append pP).append (pS 0)) (pS 1)).mp hM3
+  obtain ⟨a5, hM1, hS0⟩ := (Runs.append_iff (pA.append pP) (pS 0)).mp hM2
+  obtain ⟨a4, hA, hP⟩ := (Runs.append_iff pA pP).mp hM1
+  obtain ⟨b0, hs0, hb0⟩ := (Runs.append_iff pSep (pL 0)).mp hL0
+  obtain ⟨b1, hs1, hb1⟩ := (Runs.append_iff pSep (pL 1)).mp hL1
+  obtain ⟨b2, hs2, hb2⟩ := (Runs.append_iff pSep (pL 2)).mp hL2
+  exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, b0, c0, b1, c1, b2, hH, hB, hS, hA, hP, hS0, hS1, hS2,
+    hs0, hb0, hs1, hb1, hs2, hb2⟩
+
+/-- **The run of the script.** A run that ends with a true item on top either selected, in some
+slot, an auxiliary commitment that is the SHA-1 of that slot's scalar signature, or it has a
+certificate with all the checks of `LegacyRun`. The extractor computes which. -/
+theorem legacy_run_cases {params : LegacyParams} (hs : LegacySetupOK params)
+    (hK : params.K ≤ 10000) (hN : ∀ i, params.Ns i ≤ 10000)
+    (hsha : ∀ b, (ops.sha1 b).size = 20) (hash20 : ∀ (j : Fin 3) U, (legAuxHash ops j U).size = 20)
+    {w : List ByteArray} (hwl : w.length ≤ MAX_STACK) {st' : ExecState}
+    (hrun : Runs ops ver script (legacyFourScript params) (mkSt w 0 0 0) st')
+    (hfin : ∃ top rest, st'.stack = top :: rest ∧ castToBool top = true) :
+    ∃ res, extractLegacy params w = some res ∧
+      match res with
+      | .inl c => LegacyRun ops ver script params w c
+      | .inr (e, pre) => pre ∈ w ∧ ops.sha1 pre = params.auxCom e := by
+  have hmaxS : MAX_STACK = 1000 := rfl
+  have hmaxP : MAX_PUSH = 520 := rfl
+  have ht := hs.t_le
+  have hL : params.expectedStackLen < 2 ^ 31 := by
+    unfold LegacyParams.expectedStackLen
+    omega
+  have hD : ∀ i, params.D i < 2 ^ 31 := fun i => by
+    have := hs.D_le i
+    omega
+  have hN0 := hN 0
+  have hNp0 := hs.Ns_pos 0
+  have hc3 : params.poolLen 3 + 5 < 2 ^ 31 := by
+    have := hN 1
+    have := hN 2
+    have := hN 3
+    unfold LegacyParams.poolLen
+    omega
+  have pS : ∀ j : Fin 3, Parses (legSlot params j) := fun j =>
+    parses_legSlot (slot_small hs hK hN j).1 (slot_small hs hK hN j).2 (hD j.succ)
+  have pL : ∀ j : Fin 3, Parses (legLateBody params j) := fun j => ⟨_, parse_lateBody rfl hc3⟩
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, b0, c0, b1, c1, b2, hH, hB, hSep, hA, hP, hS0, hS1, hS2,
+    hs0, hb0, hs1, hb1, hs2, hb2⟩ := legacy_run_split (parses_legHead hL hs.pub_size)
+      ⟨_, parse_slot0Before (hD 0)⟩ (parses_legPool hs (by omega)) pS pL hrun
+  have hsep1 : (ByteArray.mk #[OP_CODESEPARATOR]).size = 1 := rfl
+  have hpbV : 0 + (legHead params).size + (legSlot0Before (params.D 0)).size + 1 =
+      legOffsetV params := by
+    simp only [legOffsetV, legPreV, ByteArray.size_append]
+    omega
+  have hpbY0 : legOffsetV params + legSlot0After.size + (legPool params).size +
+      (legSlot params 0).size + (legSlot params 1).size + (legSlot params 2).size + 1 =
+      legOffsetY params 0 := by
+    simp only [legOffsetY, legOffsetV, legMid, ByteArray.size_append]
+    omega
+  have hpbY1 : legOffsetY params 0 + (legLateBody params 0).size + 1 = legOffsetY params 1 := by
+    simp only [legOffsetY, legLate_size]
+    omega
+  have hpbY2 : legOffsetY params 1 + (legLateBody params 1).size + 1 = legOffsetY params 2 := by
+    simp only [legOffsetY, legLate_size]
+    omega
+  -- the head and slot 0
+  obtain ⟨sig, R1, n1, hw1, hwlen, hord, rfl⟩ := head_inv hL hs.pub_size (by omega) hH
+  obtain ⟨A, T, B, Sg, R, n2, rfl, hHA, hT0, hTB, rfl⟩ := slot0Before_inv (hD 0) hB
+  obtain rfl := sep_inv hSep
+  obtain ⟨A', T', B', Sg', R', n4, hinj, hTA, hHB, rfl⟩ := slot0After_inv hA
+  simp only [List.cons.injEq] at hinj
+  obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := hinj
+  rw [hpbV] at hTA hHB hP
+  have hlen6 : 6 ≤ w.length := by
+    rw [hwlen]
+    unfold LegacyParams.expectedStackLen
+    omega
+  have hw5 : w.drop 5 = R := by
+    rw [hw1]
+    rfl
+  have hR : R = legScalarIdx params w 0 :: w.drop (legGroupStart params ((0 : Fin 3) : ℕ)) := by
+    rw [← hw5, drop_eq_getD_cons (by omega) ByteArray.empty]
+    rfl
+  have eOrd : sig = legOrdSig w := by
+    rw [hw1]
+    rfl
+  have eA : A = legKeyA params w 0 := by
+    rw [hw1]
+    rfl
+  have eT : T = legShortSig params w 0 := by
+    rw [hw1]
+    rfl
+  have eB : B = legKeyB params w 0 := by
+    rw [hw1]
+    rfl
+  have eSg : Sg = legScalarSig params w 0 := by
+    rw [hw1]
+    rfl
+  have dTB := checkSig_true_der hTB
+  have dHA := checkSig_true_der hHA
+  have hBsz := dTB.2.2.2.2.2
+  have hSg9 := dHA.2.1
+  have hRet0 : RetOK [B, Sg] := retOK_pair dTB.2.2.2.2.1 (by omega) (by omega) dHA.1 (by omega)
+  rw [eOrd] at hord
+  rw [eSg, eA] at hHA
+  rw [eT, eB] at hTB
+  rw [eT, eA] at hTA
+  rw [eSg, eB] at hHB
+  rw [eT] at hT0
+  -- the pool
+  rw [hR] at hP
+  obtain ⟨m0, n5, hnat0, hsha0, rfl⟩ := pool_inv hs (by omega) hP
+  have h0 : min m0 (params.Ns 0 - 1) < params.Ns 0 := by omega
+  have hsha0' := hsha0 h0
+  rw [eSg] at hsha0'
+  have hP0len : (legStartPool params (min m0 (params.Ns 0 - 1))).length =
+      params.poolLen ((0 : Fin 3) : ℕ) := by
+    have he := length_eraseIdx_of_getElem? (scalList_getElem? params 0 h0)
+    rw [length_scalList] at he
+    simp only [legStartPool, List.length_append, List.length_cons, length_auxList,
+      length_scalList, LegacyParams.poolLen, Fin.val_zero, auxUsed_zero]
+    omega
+  have hPP0 := poolPairs_startPool params (min m0 (params.Ns 0 - 1))
+  -- slot 1
+  rcases slot_step hs hK hN hsha hash20 hwlen 0 hRet0 rfl hP0len hPP0 hS0 with
+    ⟨e, hex1, hsh1⟩ | ⟨s1, es1, p1, n6, hex1, hsc1, hop1, hT1, hcm1, hRet1, rfl⟩
+  · refine ⟨.inr (e, legScalarSig params w 1), ?_, scalarSig_mem hs hwlen 0, hsh1⟩
+    simp only [extractLegacy, hnat0, Option.bind_some, dite_eq_left h0, hex1]
+  obtain ⟨hl1, hpl1, hPP1⟩ := slot_pool_next hs hwlen 0 hP0len hPP0 hex1
+  -- slot 2
+  rcases slot_step hs hK hN hsha hash20 hwlen 1 hRet1 rfl hpl1 hPP1 hS1 with
+    ⟨e, hex2, hsh2⟩ | ⟨s2, es2, p2, n7, hex2, hsc2, hop2, hT2, hcm2, hRet2, rfl⟩
+  · refine ⟨.inr (e, legScalarSig params w 2), ?_, scalarSig_mem hs hwlen 1, hsh2⟩
+    simp only [extractLegacy, hnat0, Option.bind_some, dite_eq_left h0, hex1, hex2]
+  obtain ⟨hl2, hpl2, hPP2⟩ := slot_pool_next hs hwlen 1 hpl1 hPP1 hex2
+  -- slot 3
+  rcases slot_step hs hK hN hsha hash20 hwlen 2 hRet2 rfl hpl2 hPP2 hS2 with
+    ⟨e, hex3, hsh3⟩ | ⟨s3, es3, p3, n8, hex3, hsc3, hop3, hT3, hcm3, hRet3, rfl⟩
+  · refine ⟨.inr (e, legScalarSig params w 3), ?_, scalarSig_mem hs hwlen 2, hsh3⟩
+    simp only [extractLegacy, hnat0, Option.bind_some, dite_eq_left h0, hex1, hex2, hex3]
+  obtain ⟨hl3, hpl3, -⟩ := slot_pool_next hs hwlen 2 hpl2 hPP2 hex3
+  -- the deferred checks
+  have hdrop : w.drop (legGroupStart params (((2 : Fin 3) : ℕ) + 1)) = [] :=
+    List.drop_eq_nil_of_le (by
+      show w.length ≤ legGroupStart params 3
+      rw [legGroupStart_three, hwlen])
+  have hP3 : (p3.map PoolItem.bytes).length = params.poolLen 3 := by
+    rw [List.length_map]
+    exact hpl3
+  simp only [hdrop, List.cons_append, List.nil_append, List.append_nil] at hs0
+  obtain rfl := sep_inv hs0
+  rw [hpbY0] at hb0
+  obtain ⟨hLH1, ok1, n9, hLT1, hok1, rfl⟩ := lateBody_inv (j := 0) rfl hc3 hP3 hb0
+  obtain rfl := hok1 (by decide)
+  rw [ite_eq_right (by decide), List.nil_append] at hs1
+  obtain rfl := sep_inv hs1
+  rw [hpbY1] at hb1
+  obtain ⟨hLH2, ok2, n10, hLT2, hok2, rfl⟩ := lateBody_inv (j := 1) rfl hc3 hP3 hb1
+  obtain rfl := hok2 (by decide)
+  rw [ite_eq_right (by decide), List.nil_append] at hs2
+  obtain rfl := sep_inv hs2
+  rw [hpbY2] at hb2
+  obtain ⟨hLH3, ok3, n11, hLT3, -, rfl⟩ := lateBody_inv (j := 2) rfl hc3 hP3 hb2
+  obtain ⟨top, rest, hst, htop⟩ := hfin
+  rw [ite_eq_left rfl] at hst
+  obtain ⟨rfl, -⟩ := List.cons.inj (hst : boolBytes ok3 :: _ = top :: rest)
+  rw [castToBool_boolBytes] at htop
+  subst htop
+  -- the certificate
+  have hI1 : (legIdxRun params w 0).length = params.t 0 := by
+    obtain ⟨hg1, hg2, -⟩ := slot_numbers hs 0
+    exact length_take_drop w (by omega)
+  obtain ⟨hinjS, heligS, hnd⟩ := selection_facts hs h0 hI1 hex1 hex2 hex3
+  obtain ⟨c, hc, hrunc⟩ := LegacyRun.of_slots
+    (S := ![⟨0, ⟨min m0 (params.Ns 0 - 1), h0⟩⟩, s1, s2, s3]) (ess := ![es1, es2, es3])
+    hwlen hord hHA hTB hTA hHB hT0 hsha0'
+    (fun j => by
+      match j with
+      | 0 => exact ⟨hl1, hsc1, hop1, hT1, hcm1, hLH1, hLT1⟩
+      | 1 => exact ⟨hl2, hsc2, hop2, hT2, hcm2, hLH2, hLT2⟩
+      | 2 => exact ⟨hl3, hsc3, hop3, hT3, hcm3, hLH3, hLT3⟩)
+    hinjS heligS hnd
+  refine ⟨.inl c, ?_, hrunc⟩
+  simp only [extractLegacy, hnat0, Option.bind_some, dite_eq_left h0, hex1, hex2, hex3, hc]
+  rfl
+
+/-! ## Layer 1: Lemma `lem:impl`, what an accepted spend proves
+
+No hypothesis on the hash functions enters this layer. `CryptoSpec` turns the signature checks
+of the run into ECDSA verification conditions; the hash equalities are statements about the
+items of the initial stack, not about preimages. -/
+
+/-- **The ordinary relation of the four-slot PQSB-legacy script** (Section 7.2 and Appendix
+`app:script`, "Extractor"), stated on the layout accessors of the initial stack. For the
+certificate `c`:
+
+* the initial stack has the expected number of items and the co-signature verifies on `Scr`;
+* the scalar commitments of the four slots are distinct and each comes from a list of its own
+  slot or an earlier one; the auxiliary entries of a slot are distinct and the slots' entries
+  are pairwise disjoint;
+* the scalar signature of slot `i` hashes to its scalar commitment, and every auxiliary opening
+  hashes to its auxiliary commitment;
+* every selected dummy signature verifies in its slot's multisig, on the code `V` with all
+  signature arguments of the multisig deleted;
+* in every slot the four ECDSA verifications of `Σ` and `T` under `A` and `B` hold, on the
+  digests of the script codes that the `OP_CODESEPARATOR`s and `FindAndDelete` select. -/
+structure LegacyOrdinary {q : ℕ} [Fact q.Prime] {E : Type*} [AddCommGroup E] [Module (ZMod q) E]
+    (ops : CryptoOps) (C : CurveData q E)
+    (dig : SigVersion → ByteArray → Fin 256 → ZMod q)
+    (decodePt : ByteArray → Option E)
+    (params : LegacyParams) (initStack : List ByteArray) (c : LegacyCert params) : Prop where
+  init_len      : initStack.length = params.expectedStackLen
+  ord_ecv       : ∃ (P : E) (rO sO : ℕ) (vO : Fin 256),
+    decodePt params.pub = some P ∧
+    parseStrictDER (legOrdSig initStack) = some (rO, sO, vO) ∧
+    0 < rO ∧ rO < q ∧ 0 < sO ∧ sO < q ∧
+    ECV C.G C.xc P (dig .base (legSingleCode (legCodeScr params) (legOrdSig initStack)) vO)
+      (rO : ZMod q) (sO : ZMod q)
+  scalar_inj    : Function.Injective c.scalarSlot
+  scalar_elig   : ∀ i : Fin 4, (c.scalarSlot i).slot ≤ i
+  aux_inj       : ∀ j : Fin 3, Function.Injective (c.auxEntries j)
+  aux_disj      : ∀ j₁ j₂ : Fin 3, j₁ ≠ j₂ → Disjoint (c.auxChoice j₁) (c.auxChoice j₂)
+  scalar_hash   : ∀ i : Fin 4,
+    ops.sha1 (legScalarSig params initStack i) = params.scalarComAt (c.scalarSlot i)
+  aux_open      : ∀ (j : Fin 3) (m : Fin (params.t j)),
+    legAuxHash ops j (legAuxOpen params initStack j m) = params.auxCom (c.auxEntries j m)
+  aux_dummy_ecv : ∀ (j : Fin 3) (m : Fin (params.t j)),
+    ∃ (Pd : E) (rD sD : ℕ) (vD : Fin 256),
+      decodePt (legAuxPub params initStack j m) = some Pd ∧
+      parseStrictDER (params.dummySig (c.auxEntries j m)) = some (rD, sD, vD) ∧
+      0 < rD ∧ rD < q ∧ 0 < sD ∧ sD < q ∧
+      ECV C.G C.xc Pd
+        (dig .base (legMultisigCode (legCodeV params) (legMultisigSigs params initStack c j)) vD)
+        (rD : ZMod q) (sD : ZMod q)
+  slot0_ecv     :
+    ∃ (A B : E) (rH sH : ℕ) (vH : Fin 256) (xT tT : ℕ) (vT : Fin 256),
+      decodePt (legKeyA params initStack 0) = some A ∧
+      decodePt (legKeyB params initStack 0) = some B ∧
+      parseStrictDER (legScalarSig params initStack 0) = some (rH, sH, vH) ∧
+      parseStrictDER (legShortSig params initStack 0) = some (xT, tT, vT) ∧
+      0 < rH ∧ rH < q ∧ 0 < sH ∧ sH < q ∧
+      0 < xT ∧ xT < q ∧ 0 < tT ∧ tT < q ∧
+      derLen xT + derLen tT + 7 ≤ params.D 0 ∧
+      ECV C.G C.xc A
+        (dig .base (legSingleCode (legCodeScr params) (legScalarSig params initStack 0)) vH)
+        (rH : ZMod q) (sH : ZMod q) ∧
+      ECV C.G C.xc B
+        (dig .base (legSingleCode (legCodeV params) (legScalarSig params initStack 0)) vH)
+        (rH : ZMod q) (sH : ZMod q) ∧
+      ECV C.G C.xc B
+        (dig .base (legSingleCode (legCodeScr params) (legShortSig params initStack 0)) vT)
+        (xT : ZMod q) (tT : ZMod q) ∧
+      ECV C.G C.xc A
+        (dig .base (legSingleCode (legCodeV params) (legShortSig params initStack 0)) vT)
+        (xT : ZMod q) (tT : ZMod q)
+  slot_aux_ecv  : ∀ j : Fin 3,
+    ∃ (A B : E) (rH sH : ℕ) (vH : Fin 256) (xT tT : ℕ) (vT : Fin 256),
+      decodePt (legKeyA params initStack j.succ) = some A ∧
+      decodePt (legKeyB params initStack j.succ) = some B ∧
+      parseStrictDER (legScalarSig params initStack j.succ) = some (rH, sH, vH) ∧
+      parseStrictDER (legShortSig params initStack j.succ) = some (xT, tT, vT) ∧
+      0 < rH ∧ rH < q ∧ 0 < sH ∧ sH < q ∧
+      0 < xT ∧ xT < q ∧ 0 < tT ∧ tT < q ∧
+      derLen xT + derLen tT + 7 ≤ params.D j.succ ∧
+      ECV C.G C.xc A
+        (dig .base (legMultisigCode (legCodeV params) (legMultisigSigs params initStack c j)) vH)
+        (rH : ZMod q) (sH : ZMod q) ∧
+      ECV C.G C.xc B
+        (dig .base (legSingleCode (legCodeY params j) (legScalarSig params initStack j.succ)) vH)
+        (rH : ZMod q) (sH : ZMod q) ∧
+      ECV C.G C.xc B
+        (dig .base (legMultisigCode (legCodeV params) (legMultisigSigs params initStack c j)) vT)
+        (xT : ZMod q) (tT : ZMod q) ∧
+      ECV C.G C.xc A
+        (dig .base (legSingleCode (legCodeY params j) (legShortSig params initStack j.succ)) vT)
+        (xT : ZMod q) (tT : ZMod q)
+
+theorem singleCode_scr (params : LegacyParams) (sig : ByteArray) :
+    singleSigScriptCode .base (legacyFourScript params) 0 sig =
+      legSingleCode (legCodeScr params) sig := by
+  simp only [singleSigScriptCode, legSingleCode, legacyFourScript_extract_zero]
+
+theorem singleCode_V (params : LegacyParams) (sig : ByteArray) :
+    singleSigScriptCode .base (legacyFourScript params) (legOffsetV params) sig =
+      legSingleCode (legCodeV params) sig := by
+  simp only [singleSigScriptCode, legSingleCode, legacyFourScript_extract_V]
+
+theorem singleCode_Y (params : LegacyParams) (j : Fin 3) (sig : ByteArray) :
+    singleSigScriptCode .base (legacyFourScript params) (legOffsetY params j) sig =
+      legSingleCode (legCodeY params j) sig := by
+  simp only [singleSigScriptCode, legSingleCode, legacyFourScript_extract_Y]
+
+theorem multisigCode_V (params : LegacyParams) (sigs : List ByteArray) :
+    multisigScriptCode .base (legacyFourScript params) (legOffsetV params) sigs =
+      legMultisigCode (legCodeV params) sigs := by
+  simp only [multisigScriptCode, legMultisigCode, legacyFourScript_extract_V]
+
+theorem getElem?_take_drop {α : Type*} (l : List α) {g t i : ℕ} (hi : i < t)
+    (h : g + t ≤ l.length) (d : α) : ((l.drop g).take t)[i]? = some (l.getD (g + i) d) := by
+  have hlt : g + i < l.length := by omega
+  rw [List.getElem?_take_of_lt hi, List.getElem?_drop, List.getD_eq_getElem?_getD,
+    List.getElem?_eq_getElem hlt]
+  rfl
+
+theorem finRange_reverse_map_getElem? {β : Type*} {t : ℕ} (f : Fin t → β) (m : Fin t) :
+    ((List.finRange t).reverse.map f)[t - 1 - m.val]? = some (f m) := by
+  have hm := m.isLt
+  have h1 : (List.finRange t).reverse[t - 1 - m.val]? = some m := by
+    rw [List.getElem?_reverse (by rw [List.length_finRange]; omega), List.length_finRange,
+      show t - 1 - (t - 1 - m.val) = m.val by omega,
+      List.getElem?_eq_getElem (by rw [List.length_finRange]; exact hm)]
+    simp
+  rw [List.getElem?_map, h1]
+  rfl
+
+/-- The signature arguments of a slot's multisig, by position. -/
+theorem multisigSigList_getElem? (params : LegacyParams) (w : List ByteArray) (j : Fin 3)
+    (es : Fin (params.t j) → Fin params.K) :
+    (legMultisigSigList params w j es).length = params.t j + 2 ∧
+    (legMultisigSigList params w j es)[0]? = some (legShortSig params w j.succ) ∧
+    (legMultisigSigList params w j es)[params.t j + 1]? = some (legScalarSig params w j.succ) ∧
+    ∀ m : Fin (params.t j), (legMultisigSigList params w j es)[params.t j - 1 - m.val + 1]? =
+      some (params.dummySig (es m)) := by
+  unfold legMultisigSigList
+  refine ⟨by simp, rfl, ?_, fun m => ?_⟩
+  · rw [getElem?_append_at (j := 0) (by simp)]
+    rfl
+  · have hm := m.isLt
+    rw [List.getElem?_append_left (by simp; omega), List.getElem?_cons_succ]
+    exact finRange_reverse_map_getElem? (fun m => params.dummySig (es m)) m
+
+/-- The public keys of a slot's multisig, by position. -/
+theorem slotKeys_getElem? {params : LegacyParams} (hs : LegacySetupOK params)
+    {w : List ByteArray} (hw : w.length = params.expectedStackLen) (j : Fin 3) :
+    (slotKeys params w j).length = params.t j + 2 ∧
+    (slotKeys params w j)[0]? = some (legKeyB params w j.succ) ∧
+    (slotKeys params w j)[params.t j + 1]? = some (legKeyA params w j.succ) ∧
+    ∀ m : Fin (params.t j), (slotKeys params w j)[params.t j - 1 - m.val + 1]? =
+      some (legAuxPub params w j m) := by
+  obtain ⟨h1, h2, -⟩ := slot_numbers hs j
+  have hPl : ((w.drop (legGroupStart params j + 2 * params.t j)).take (params.t j)).length =
+      params.t j := length_take_drop w (by omega)
+  unfold slotKeys
+  refine ⟨by simp only [List.length_cons, List.length_append, List.length_nil, hPl], rfl, ?_,
+    fun m => ?_⟩
+  · rw [List.getElem?_cons_succ, getElem?_append_at (j := 0) (by omega)]
+    rfl
+  · have hm := m.isLt
+    rw [List.getElem?_cons_succ, List.getElem?_append_left (by omega)]
+    exact getElem?_take_drop w (by omega) (by omega) ByteArray.empty
+
+section Layer1
+
+variable {q : ℕ} [Fact q.Prime] {E : Type*} [AddCommGroup E] [Module (ZMod q) E]
+
+/-- The four signature checks of a slot, read as ECDSA verification conditions. -/
+theorem four_checks_ecv {ops : CryptoOps} {C : CurveData q E}
+    {dig : SigVersion → ByteArray → Fin 256 → ZMod q} {decodePt : ByteArray → Option E}
+    (hspec : CryptoSpec ops C dig decodePt)
+    {scHA scHB scTB scTA Sg T A B : ByteArray} {D : ℕ}
+    (h1 : checkSig ops .base scHA Sg A = some true)
+    (h2 : checkSig ops .base scHB Sg B = some true)
+    (h3 : checkSig ops .base scTB T B = some true)
+    (h4 : checkSig ops .base scTA T A = some true)
+    (hT : T.size = D) :
+    ∃ (PA PB : E) (rH sH : ℕ) (vH : Fin 256) (xT tT : ℕ) (vT : Fin 256),
+      decodePt A = some PA ∧ decodePt B = some PB ∧
+      parseStrictDER Sg = some (rH, sH, vH) ∧ parseStrictDER T = some (xT, tT, vT) ∧
+      0 < rH ∧ rH < q ∧ 0 < sH ∧ sH < q ∧ 0 < xT ∧ xT < q ∧ 0 < tT ∧ tT < q ∧
+      derLen xT + derLen tT + 7 ≤ D ∧
+      ECV C.G C.xc PA (dig .base scHA vH) (rH : ZMod q) (sH : ZMod q) ∧
+      ECV C.G C.xc PB (dig .base scHB vH) (rH : ZMod q) (sH : ZMod q) ∧
+      ECV C.G C.xc PB (dig .base scTB vT) (xT : ZMod q) (tT : ZMod q) ∧
+      ECV C.G C.xc PA (dig .base scTA vT) (xT : ZMod q) (tT : ZMod q) := by
+  obtain ⟨r1, s1, v1, hp1, -, hr1, hrq1, hs1, hsq1, Q1, hQ1, e1⟩ := checkSig_eq_some_true hspec h1
+  obtain ⟨r2, s2, v2, hp2, -, -, -, -, -, Q2, hQ2, e2⟩ := checkSig_eq_some_true hspec h2
+  obtain ⟨r3, s3, v3, hp3, -, hr3, hrq3, hs3, hsq3, Q3, hQ3, e3⟩ := checkSig_eq_some_true hspec h3
+  obtain ⟨r4, s4, v4, hp4, -, -, -, -, -, Q4, hQ4, e4⟩ := checkSig_eq_some_true hspec h4
+  rw [hp1] at hp2
+  obtain ⟨rfl, rfl, rfl⟩ : r1 = r2 ∧ s1 = s2 ∧ v1 = v2 := by simpa using hp2
+  rw [hp3] at hp4
+  obtain ⟨rfl, rfl, rfl⟩ : r3 = r4 ∧ s3 = s4 ∧ v3 = v4 := by simpa using hp4
+  rw [hQ1] at hQ4
+  obtain rfl : Q1 = Q4 := Option.some.inj hQ4
+  rw [hQ2] at hQ3
+  obtain rfl : Q2 = Q3 := Option.some.inj hQ3
+  have hsz := parseStrictDER_size hp3 hr3 hs3
+  exact ⟨Q1, Q2, r1, s1, v1, r3, s3, v3, hQ1, hQ2, hp1, hp3, hr1, hrq1, hs1, hsq1, hr3, hrq3,
+    hs3, hsq3, by omega, e1, e2, e3, e4⟩
+
+/-- The checks of an accepting run of the script, read as the ordinary relation. -/
+theorem LegacyRun.ordinary {ops : CryptoOps} {C : CurveData q E}
+    {dig : SigVersion → ByteArray → Fin 256 → ZMod q} {decodePt : ByteArray → Option E}
+    (hspec : CryptoSpec ops C dig decodePt) {params : LegacyParams}
+    (hs : LegacySetupOK params) {w : List ByteArray} {c : LegacyCert params}
+    (h : LegacyRun ops .base (legacyFourScript params) params w c) :
+    LegacyOrdinary ops C dig decodePt params w c := by
+  have hord := h.ord
+  rw [singleCode_scr] at hord
+  obtain ⟨rO, sO, vO, hpO, -, h1, h2, h3, h4, P, hP, eO⟩ := checkSig_eq_some_true hspec hord
+  have hmulti : ∀ j : Fin 3, ∀ {i : ℕ} {sg : ByteArray},
+      (legMultisigSigs params w c j)[i]? = some sg → ∃ k, (slotKeys params w j)[i]? = some k ∧
+        checkSig ops .base (legMultisigCode (legCodeV params) (legMultisigSigs params w c j))
+          sg k = some true := by
+    intro j i sg hsg
+    have hm := h.multi j
+    rw [multisigCode_V] at hm
+    exact checkMultisigLoop_all'
+      ((multisigSigList_getElem? params w j (c.auxEntries j)).1.trans
+        (slotKeys_getElem? hs h.init_len j).1.symm) hm hsg
+  refine {
+    init_len := h.init_len
+    ord_ecv := ⟨P, rO, sO, vO, hP, hpO, h1, h2, h3, h4, eO⟩
+    scalar_inj := h.scalar_inj
+    scalar_elig := h.scalar_elig
+    aux_inj := h.aux_inj
+    aux_disj := h.aux_disj
+    scalar_hash := h.scalar_hash
+    aux_open := h.aux_open
+    aux_dummy_ecv := ?_
+    slot0_ecv := ?_
+    slot_aux_ecv := ?_ }
+  · intro j m
+    obtain ⟨k, hk, hck⟩ := hmulti j ((multisigSigList_getElem? params w j (c.auxEntries j)).2.2.2 m)
+    rw [(slotKeys_getElem? hs h.init_len j).2.2.2 m] at hk
+    obtain rfl := Option.some.inj hk
+    obtain ⟨rD, sD, vD, hp, -, g1, g2, g3, g4, Pd, hPd, e⟩ := checkSig_eq_some_true hspec hck
+    exact ⟨Pd, rD, sD, vD, hPd, hp, g1, g2, g3, g4, e⟩
+  · have a1 := h.s0_HA
+    have a2 := h.s0_HB
+    have a3 := h.s0_TB
+    have a4 := h.s0_TA
+    rw [singleCode_scr] at a1 a3
+    rw [singleCode_V] at a2 a4
+    exact four_checks_ecv hspec a1 a2 a3 a4 h.s0_short
+  · intro j
+    obtain ⟨k0, hk0, hc0⟩ := hmulti j (multisigSigList_getElem? params w j (c.auxEntries j)).2.1
+    rw [(slotKeys_getElem? hs h.init_len j).2.1] at hk0
+    obtain rfl := Option.some.inj hk0
+    obtain ⟨k1, hk1, hc1⟩ := hmulti j (multisigSigList_getElem? params w j (c.auxEntries j)).2.2.1
+    rw [(slotKeys_getElem? hs h.init_len j).2.2.1] at hk1
+    obtain rfl := Option.some.inj hk1
+    have a2 := h.lateH j
+    have a4 := h.lateT j
+    rw [singleCode_Y] at a2 a4
+    exact four_checks_ecv hspec hc1 a2 hc0 a4 (h.short j)
+
+/-- **Lemma `lem:impl` (Section 7.2, Appendix `app:script`), functional soundness.** From any
+accepting execution of the PQSB-legacy script on an arbitrary initial stack (at most
+`MAX_STACK` items of at most `MAX_PUSH` bytes; the unlocking script need not be push-only), the
+extractor returns either a certificate that satisfies the ordinary relation, or an auxiliary
+commitment together with an item of the initial stack that is its SHA-1 preimage. No
+signing-transcript or hash-security assumption is used. -/
+theorem legacy_impl_sound
+    {q : ℕ} [Fact q.Prime] {E : Type*} [AddCommGroup E] [Module (ZMod q) E]
+    (ops : CryptoOps) (C : CurveData q E)
+    (dig : SigVersion → ByteArray → Fin 256 → ZMod q)
+    (decodePt : ByteArray → Option E)
+    (hspec : CryptoSpec ops C dig decodePt)
+    (params : LegacyParams) (hsetup : LegacySetupOK params)
+    (initStack : List ByteArray)
+    (hinit : initStack.length ≤ MAX_STACK ∧ ∀ b ∈ initStack, b.size ≤ MAX_PUSH)
+    (hacc : evalLegacyScript ops (legacyFourScript params) initStack = true) :
+    ∃ res, extractLegacy params initStack = some res ∧
+      match res with
+      | Sum.inl c        => LegacyOrdinary ops C dig decodePt params initStack c
+      | Sum.inr (e, pre) => pre ∈ initStack ∧ ops.sha1 pre = params.auxCom e := by
+  obtain ⟨hsz, -, -, st, top, rest, hrun, -, hstk, htop⟩ := evalLegacyScript_true_iff.mp hacc
+  obtain ⟨hK, hN⟩ := legacy_small hsetup hsz
+  have hash20 : ∀ (j : Fin 3) U, (legAuxHash ops j U).size = 20 := by
+    intro j U
+    match j with
+    | 0 => exact hspec.hash160_size _
+    | 1 => exact hspec.hash160_size _
+    | 2 => exact hspec.ripemd160_size _
+  obtain ⟨res, hres, hprop⟩ := legacy_run_cases hsetup hK hN hspec.sha1_size hash20 hinit.1 hrun
+    ⟨top, rest, hstk, htop⟩
+  refine ⟨res, hres, ?_⟩
+  match res, hprop with
+  | .inl c, h => exact h.ordinary hspec hsetup
+  | .inr (e, pre), h => exact h
+
+/-- **Lemma `lem:impl` for a spend.** An accepted spend of the PQSB-legacy script leaves an
+initial stack within the consensus limits on which the script accepts, and the extractor
+returns one of the two outcomes of `legacy_impl_sound` for it. -/
+theorem legacy_spend_sound
+    {q : ℕ} [Fact q.Prime] {E : Type*} [AddCommGroup E] [Module (ZMod q) E]
+    (ops : CryptoOps) (C : CurveData q E)
+    (dig : SigVersion → ByteArray → Fin 256 → ZMod q)
+    (decodePt : ByteArray → Option E)
+    (hspec : CryptoSpec ops C dig decodePt)
+    (params : LegacyParams) (hsetup : LegacySetupOK params)
+    (sigScript : ByteArray)
+    (hacc : evalLegacySpend ops sigScript (legacyFourScript params) = true) :
+    ∃ initStack : List ByteArray,
+      initStack.length ≤ MAX_STACK ∧ (∀ b ∈ initStack, b.size ≤ MAX_PUSH) ∧
+      evalLegacyScript ops (legacyFourScript params) initStack = true ∧
+      ∃ res, extractLegacy params initStack = some res ∧
+        match res with
+        | Sum.inl c        => LegacyOrdinary ops C dig decodePt params initStack c
+        | Sum.inr (e, pre) => pre ∈ initStack ∧ ops.sha1 pre = params.auxCom e := by
+  obtain ⟨st, hlen, hsz, hscr⟩ := evalLegacySpend_to_script ops sigScript _ hacc
+  exact ⟨st, hlen, hsz, hscr,
+    legacy_impl_sound ops C dig decodePt hspec params hsetup st ⟨hlen, hsz⟩ hscr⟩
+
+end Layer1
+
 end PQSB.Script
