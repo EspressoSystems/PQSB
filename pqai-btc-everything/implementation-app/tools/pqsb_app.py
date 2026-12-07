@@ -54,7 +54,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from qsb2 import check, cli as wallet_cli, ecc, estimates, legacy_four, p2wsh_pins, solver  # noqa: E402
+from qsb2 import check, cli as wallet_cli, ecc, estimates, legacy_four, p2wsh_pins, solver, vault  # noqa: E402
 from qsb2 import tx as txm  # noqa: E402
 from qsb2.script import hash160  # noqa: E402
 
@@ -363,8 +363,7 @@ def folder_kind():
 
 
 def lock_network(folder):
-    with open(os.path.join(folder, FILES['lock'])) as f:
-        lock = json.load(f)
+    lock = vault.read(os.path.join(folder, FILES['lock']))       # sealed too, with QSB2_PASSPHRASE set
     if not isinstance(lock, dict) or lock.get('network') not in NETWORKS:
         raise ValueError('the lock has an unknown network')
     return lock['network']
@@ -382,6 +381,7 @@ def lock_seen(folder):
     if seen and seen[0] == key: return seen[1], seen[2]
     try: network, why = lock_network(folder), ''
     except OSError: return None, 'cannot be opened'                 # in use at this instant, perhaps: looked at again
+    except vault.Locked: network, why = None, 'is sealed, and this page was not given its passphrase'
     except ValueError: network, why = None, 'cannot be read, or names no network'
     LOCK_SEEN[lock] = (key, network, why)
     return network, why
@@ -916,7 +916,7 @@ def legacy_lock_out(raw, agreed=None):
     largest. agreed None reads which it is, for the list and the node; a step that keeps or spends it gives the answer
     to one_output's question, or False for none yet."""
     t = _parse(raw)
-    with open(path('lock')) as f: script = legacy_four.from_json(json.load(f)).script
+    script = legacy_four.from_json(vault.read(path('lock'))).script
     outs = [(i, v) for i, (v, s) in enumerate(t.outputs) if s == script]
     if not outs: raise ValueError('this transaction pays nothing to the vault\'s lock')
     if agreed is None: return t.txid(), max(outs, key=lambda o: (o[1], -o[0]))[0]
