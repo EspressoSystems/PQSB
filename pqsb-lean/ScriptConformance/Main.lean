@@ -455,7 +455,9 @@ private def isWitnessProgram (spk : ByteArray) : Option (Nat × ByteArray) :=
 
 private def evalWitnessProgram (ops : PQSB.Script.CryptoOps) (ver : Nat) (prog : ByteArray)
     (witness : List ByteArray) : Bool :=
-  if ver == 0 then
+  -- Bitcoin Core runs EvalScript(spk/redeem) and checks CastToBool(prog) BEFORE VerifyWitnessProgram.
+  if !PQSB.Script.castToBool prog then false
+  else if ver == 0 then
     if prog.size == 20 then
       -- P2WPKH: witness must be [sig, pub], both ≤ MAX_PUSH
       match witness with
