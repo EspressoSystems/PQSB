@@ -335,11 +335,16 @@ def rate(v, name, field='fee_rate'):
 
 
 def pay_to(v):
-    """The address to pay, as typed: an address by its looks, of the vault's network (payout_script)."""
+    """The address to pay, on the vault's network and not back to a one-use SegWit lock."""
     to = str(v or '').strip()
     if not to: raise FieldError('to', 'Enter the address to pay: an address of yours.')
     if not ADDRESS.match(to): raise FieldError('to', 'That is not an address. Enter the address to pay: an address of yours.')
-    payout_script(to)
+    script = payout_script(to)
+    if STATE['mode'] == 'segwit':
+        # The signer checks its loaded lock too, even if this vault check cannot give an early field error.
+        vault = vault_checked()
+        if vault and not vault['fault'] and script == vault['spk']:
+            raise FieldError('to', 'This is the vault\'s own address. Pay a different address: this lock can be spent only once.')
     return to
 
 
@@ -1696,7 +1701,7 @@ tr.on td { background: var(--sel); font-weight: 500; } tr.on td.pick { backgroun
 .chip.damaged { border-color: var(--bad); color: var(--bad); }
 body.damaged .work, body.damaged .panel { display: none !important; }
 .chip.new { border-style: dashed; } .chip.spend { border-color: var(--accent); color: var(--ink); }
-.fielderr { display: block; margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: var(--bad-bg); border: 1px solid var(--bad);
+.fielderr, .fieldhint-error { display: block; margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: var(--bad-bg); border: 1px solid var(--bad);
   color: var(--ink); font-size: 13px; line-height: 1.4; }
 [aria-invalid="true"] { border-color: var(--bad) !important; }
 .vmore { margin-top: 14px; } .vmore select { margin-top: 0; }
@@ -1965,7 +1970,7 @@ body:not(.learn) #learn { display: none; }
     <h2 class="paneltitle">Spend PQSB</h2>
     <p class="mute" id="spend_note"></p>
     <p class="callout hidden" id="fund_first"></p>
-    <div class="grid"><label>Pay to, an address of yours<input id="to" class="code" spellcheck="false" oninput="sized(); toNote()"><span class="mute hidden" id="to_note">An address of the regtest wallet, filled in for you. Change it to pay elsewhere.</span></label>
+    <div class="grid"><label>Pay to, an address of yours<input id="to" class="code" spellcheck="false" oninput="sized(); toNote()"><span class="mute hidden" id="to_note">An address of the regtest wallet, filled in for you. Change it to pay elsewhere.</span><span id="to_live_error" class="fieldhint-error hidden" role="status"></span></label>
       <label>Fee, sat/vB<input id="spend_rate" inputmode="decimal" value="2" oninput="fees()"></label></div>
     <p class="mute" id="spend_fee"></p>
     <div class="row"><button id="b_spend" onclick="post('/api/spend', {to: v('to'), fee_rate: v('spend_rate'), expected_funding: S.explorer.funding || undefined}, {to: 'to', fee_rate: 'spend_rate'})">Search and build the spend</button></div>
@@ -2017,6 +2022,7 @@ function fieldErr(id, m) {             // what to fix, under the field it is abo
   const box = el(id), d = box.closest('details'); if (d) d.open = true;
   const note = document.createElement('span'); note.className = 'fielderr'; note.setAttribute('role', 'alert'); note.textContent = m;
   (box.closest('label') || box.parentElement).appendChild(note); box.setAttribute('aria-invalid', 'true');
+  if (id === 'to') fees();
   box.addEventListener('input', clearFieldErrs, {once: true});
   box.focus({preventScroll: true});
   box.scrollIntoView({block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
@@ -2126,7 +2132,11 @@ function fees() {
   const f = parseFloat(v('fund_rate')), s = parseFloat(v('spend_rate'));
   el('fund_fee').textContent = f > 0 && S.vbytes.funding ? `About ${S.vbytes.funding.toLocaleString()} vB: a fee of ${Math.ceil(f * S.vbytes.funding).toLocaleString()} sats, taken from your payment.` : '';
   const vb = SIZE.vb || S.vbytes.spend;                     // for the address entered, once the tool has sized it
-  el('spend_fee').textContent = SIZE.err ? SIZE.err : s > 0 ? `About ${vb.toLocaleString()} vB: a fee of ${Math.ceil(s * vb).toLocaleString()} sats, taken from the vault.` : '';
+  const liveError = SIZE.err && !el('to').hasAttribute('aria-invalid') ? SIZE.err : '';
+  el('to_live_error').textContent = liveError;
+  el('to_live_error').classList.toggle('hidden', !liveError);
+  el('spend_fee').textContent = SIZE.err ? ''
+    : s > 0 ? `About ${vb.toLocaleString()} vB: a fee of ${Math.ceil(s * vb).toLocaleString()} sats, taken from the vault.` : '';
 }
 // The spend's size depends on the address it pays (a P2WSH or Taproot address takes 12 vB more than P2WPKH): asked of
 // the tool for the address entered, and again when the vault or its level changes.

@@ -266,12 +266,20 @@ def cmd_p2wsh_new(a):
     print(f'fund once: {p2wsh_address(a.network, lock.script)}')
 
 
+def _p2wsh_destination(lock, network, to):
+    destination = script_of_address(to, network)
+    if destination == b'\x00\x20' + hashlib.sha256(lock.script).digest():
+        raise SystemExit('not written: --to is this lock\'s own address; a lock can be spent only once')
+    return destination
+
+
 def p2wsh_build_spend(lock, network, outpoint, amount, to, fee, how=None, log=print):
     txid, vout = outpoint.split(':')
     out = amount - fee
-    if out < dust(script_of_address(to, network)): raise SystemExit('the fee leaves too little to pay out')
+    destination = _p2wsh_destination(lock, network, to)
+    if out < dust(destination): raise SystemExit('the fee leaves too little to pay out')
     tx = Tx(2, 0); tx.inputs.append(Input(txid, int(vout)))
-    tx.outputs.append((out, script_of_address(to, network)))
+    tx.outputs.append((out, destination))
     if how == 'python':
         sol, tries = lock.search(tx, amount)
         log(f'  found by Python after {tries:,} tries')
@@ -316,7 +324,8 @@ def _build_p2wsh_spend(a, d):
     _require_mainnet_verifier(d['network'])
     lock = p2wsh_pins.from_json(d)
     _p2wsh_coin(a, lock)
-    most = lock.spend_vsize(script_of_address(a.to, d['network'])) if hasattr(lock, 'spend_vsize') else 0   # before the search,
+    destination = _p2wsh_destination(lock, d['network'], a.to)
+    most = lock.spend_vsize(destination) if hasattr(lock, 'spend_vsize') else 0   # before the search,
     if a.fee < most - 1 and not a.low_fee: sys.exit(_low_fee(a.fee, most))                                   # which can be long
     tx = p2wsh_build_spend(lock, d['network'], a.outpoint, a.amount, a.to, a.fee, 'python' if a.python else a.solver)
     good, why, _ = model.run(lock.script, tx.inputs[0].witness[:-1], tx, 0, a.amount, legacy=False)
