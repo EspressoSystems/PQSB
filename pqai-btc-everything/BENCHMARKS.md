@@ -12,6 +12,7 @@ rates; **[paper]** is the paper's own figure, a projection from assumed rates.
 | `benchmarks/rtx5090.md` | the RTX 5090 rates and 36 spends, from `implementation-cuda/docs/legacy.md` |
 | `benchmarks/macbook-m3-metal.md` | the M3 Python rates, and the M3 GPU rates and 8 spends of the earlier Metal build (`implementation-metal/`), as the MacBook session wrote it |
 | `benchmarks/macbook-m3-metal-main.md` | the M3 GPU figures of the Metal builds in `implementation-app/`: legacy rates, 5 spends at level 124 and 1 at 132, 10 SegWit spends at levels 64 and 68 of the lock without pins, and 7 at level 80 of the lock with pins; the earlier spends rescaled to the faster build. These are the M3 GPU figures used below and in the paper |
+| `benchmarks/macbook-m2.md` | a MacBook M2, measured by an outside reader on `implementation-app/` as it is: the CPU builds on ARM cores (`search_armsha_cpu`, `search_cpu`, every width) and `search_metal`; rates, 30 SegWit spends at levels 64, 72 and 80 with pins, 6 legacy spends at level 124, and the signer's expected tries against counted solutions (`benchmarks/hits_against_formula.py`). Not used below or in the paper |
 | `benchmarks/extrapolation.txt` | every setting of the paper built here, with its time at each machine's measured rates |
 
 Both snapshots start from `implementation-main/`. They were written at the same time and each adds its own

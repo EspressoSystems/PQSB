@@ -181,7 +181,8 @@ expected tries at these rates] where it gave 4 min. A spend at level 124 at its 
 Not measured: any ARM core. `search_armsha_cpu` now takes the path of `--lanes 1`, with the mirror of
 `sha256_compress_kw_x4` in `sha256_armv8.h`; that code compiles for aarch64 (a compiler's front end only) and was
 not run. `tests/run.py` checks every width of a CPU build against Python on the machine it runs on. On Apple silicon
-`default_solver` takes `search_metal` first in any case.
+`default_solver` takes `search_metal` first in any case. Since measured on one ARM machine, an Apple M2, where that
+code ran and its hits are Python's: [`../../benchmarks/macbook-m2.md`](../../benchmarks/macbook-m2.md).
 
 ## The Metal build, Apple silicon
 

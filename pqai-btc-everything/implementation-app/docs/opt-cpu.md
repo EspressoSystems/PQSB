@@ -116,7 +116,8 @@ against the one after. [measured]
 * No ARM core. `search_armsha_cpu` takes the path of `--lanes 1`, which ran here with x86's instructions.
   `sha256_compress_kw_x4` in `sha256_armv8.h` compiles for aarch64 with a compiler's front end and was never run.
   `search_cpu` on ARM takes 4 lanes of NEON through the same vector code as SSE2 here; its speed there is unknown.
-  `--lanes 0` gives the search as it was.
+  `--lanes 0` gives the search as it was. Since run and measured on an Apple M2, by an outside reader:
+  [`../../benchmarks/macbook-m2.md`](../../benchmarks/macbook-m2.md).
 * The CUDA and Metal builds were not compiled. In `search.cu` every changed line of code is inside
   `#ifdef QSB_CPU_WIDE`, which only `host_shim.h` defines; one comment at the top of the file changed too.
 * A CPU with AVX2 or SSE2 only: measured here by forcing the width on a CPU that has more, not on such a CPU.
