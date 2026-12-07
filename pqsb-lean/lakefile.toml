@@ -8,3 +8,10 @@ rev = "v4.36.0"
 
 [[lean_lib]]
 name = "PQSB"
+
+[[lean_lib]]
+name = "ScriptConformance"
+
+[[lean_exe]]
+name = "pqsb-script-check"
+root = "ScriptConformance.Main"
