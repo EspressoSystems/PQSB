@@ -28,22 +28,14 @@ from qsb2.script import (  # noqa: E402
     OP_CHECKMULTISIG,
     OP_CHECKMULTISIGVERIFY,
     OP_CHECKSIG,
-    OP_CHECKSIGVERIFY,
-    OP_CODESEPARATOR,
     OP_DROP,
     OP_DUP,
-    OP_EQUALVERIFY,
     OP_MIN,
     OP_PICK,
-    OP_ROLL,
-    encode_num,
-    find_and_delete,
-    num,
     parse as parse_script,
     push,
     push_value,
     sha256d,
-    strip_separators,
 )
 from qsb2.tx import Input, Tx, parse_tx, varint  # noqa: E402
 
@@ -51,27 +43,21 @@ OP_NOT = 0x91
 OP_2 = 0x52
 
 DEFAULT_QSB_VERIFY = os.path.join(APP_DIR, "verifier", "target", "release", "qsb_verify")
-# Also check main repo root if running from a git worktree where verifier was built in root
-MAIN_WORKTREE_QSB_VERIFY = "/Users/samuelreed/git/forks/PQSB/pqai-btc-everything/implementation-app/verifier/target/release/qsb_verify"
 DEFAULT_LEAN_BIN = os.path.join(REPO_ROOT, "pqsb-lean", ".lake", "build", "bin", "pqsb-script-check")
 MAINNET_DIR = os.path.join(APP_DIR, "mainnet")
 
-_HEX_RE = re.compile(r"^[0-9a-fA-F]*$")
+_HEX_RE = re.compile(r"\A[0-9a-fA-F]+\Z")
 
 
 def resolve_qsb_verify(explicit=None):
-    if explicit:
-        if os.path.isfile(explicit) and os.access(explicit, os.X_OK):
-            return explicit
-        raise RuntimeError(f"qsb_verify not executable at {explicit}")
-    for cand in (DEFAULT_QSB_VERIFY, MAIN_WORKTREE_QSB_VERIFY):
-        if os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return cand
-    raise RuntimeError(f"qsb_verify not found/executable at {DEFAULT_QSB_VERIFY} or {MAIN_WORKTREE_QSB_VERIFY}")
+    path = os.path.abspath(explicit if explicit is not None else DEFAULT_QSB_VERIFY)
+    if os.path.isfile(path) and os.access(path, os.X_OK):
+        return path
+    raise RuntimeError(f"qsb_verify not found/executable at {path} (pass --qsb-verify if built elsewhere)")
 
 
 def resolve_lean_bin(explicit=None):
-    path = explicit or DEFAULT_LEAN_BIN
+    path = os.path.abspath(explicit if explicit is not None else DEFAULT_LEAN_BIN)
     if not (os.path.isfile(path) and os.access(path, os.X_OK)):
         raise RuntimeError(f"pqsb-script-check not found/executable at {path}")
     return path
@@ -392,18 +378,10 @@ def build_vectors():
     tx.inputs[0].witness[0] = b""
     add("segwit/multisig_nulldummy_pass", spk, amt, tx, 0, True, (ws_msig, list(tx.inputs[0].witness[:-1]), tx, 0, amt, False))
 
-    # Legacy FindAndDelete: scriptPubKey contains push(sig) OP_DROP after OP_CODESEPARATOR
+    # Legacy FindAndDelete: <push(sig)> OP_DROP is a stack no-op during execution,
+    # while FindAndDelete strips <push(sig)> from scriptCode leaving OP_DROP <pub> OP_CHECKSIG.
     _, amt_fd, tx_fd = make_legacy_spend(b"", b"")
-    # First compute signature against the script WITHOUT push(sig)
     spk_without = bytes([OP_DROP]) + push(pub_comp_even) + bytes([OP_CHECKSIG])
-    # Wait: if we put OP_CODESEPARATOR <dummy_push_of_sig> OP_DROP <pub> OP_CHECKSIG,
-    # then FindAndDelete removes <dummy_push_of_sig>, leaving OP_DROP <pub> OP_CHECKSIG!
-    # So we sign against spk_without, then insert push(sig) right after OP_CODESEPARATOR!
-    # Wait: to avoid OP_DROP underflowing when FindAndDelete doesn't run, put OP_1 before push(sig)
-    # and OP_DROP OP_DROP? No, if FindAndDelete removes push(sig) only from scriptCode (not execution!),
-    # during execution push(sig) IS executed! So OP_1 <push(sig)> OP_DROP <pub> OP_CHECKSIG OP_SWAP OP_DROP?
-    # Even simpler: <push(sig)> OP_DROP <pub> OP_CHECKSIG; during execution <push(sig)> OP_DROP leaves stack unchanged,
-    # and in scriptCode FindAndDelete removes <push(sig)>, leaving OP_DROP <pub> OP_CHECKSIG!
     z_fd = full_legacy_digest(tx_fd, 0, spk_without, 0x01)
     r_fd, s_fd = ecc.sign(sk_even, z_fd)
     sig_fd = ecc.der(r_fd, s_fd, 0x01)
@@ -454,6 +432,8 @@ def test_fail_closed_harness():
     for bad in [
         ("", 1, "00", 0),
         ("51\n", 1, "00", 0),
+        ("515\n", 1, "00", 0),
+        ("51", 1, "000\n", 0),
         ("5", 1, "00", 0),
         ("zz", 1, "00", 0),
         ("51", -1, "00", 0),
@@ -513,6 +493,11 @@ def check_emit_segwit(lean_bin):
     limits_88, n_88, p_88 = p2wsh_pins.LEVELS[88]
     assert n_88 == 79
     cases.append(("mainnet/pins-88-1", coms_mainnet, pub_mainnet, list(limits_88), p_88, wit_script))
+
+    # 5. Edge pin counts: p = 0 and p = h
+    coms_edge = [hashlib.sha256(f"com-edge-{j}".encode()).digest()[:20] for j in range(10)]
+    cases.append(("edge-p0 (10,4,0)", coms_edge, pub, [55, 59, 59, 59], 0, None))
+    cases.append(("edge-ph (10,4,4)", coms_edge, pub, [55, 59, 59, 59], 4, None))
 
     lines = []
     for _, coms, pk, lims, p_pins, _ in cases:

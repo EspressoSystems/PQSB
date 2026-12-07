@@ -132,11 +132,4 @@ def toNatBE (b : ByteArray) : Nat :=
       acc := (acc <<< 8) ||| (b.get! i).toNat
     return acc
 
-def reverseBytes (b : ByteArray) : ByteArray :=
-  Id.run do
-    let mut out := ByteArray.emptyWithCapacity b.size
-    for i in [:b.size] do
-      out := out.push (b.get! (b.size - 1 - i))
-    return out
-
 end ScriptConformance.Hex

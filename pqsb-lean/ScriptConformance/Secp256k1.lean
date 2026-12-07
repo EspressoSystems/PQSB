@@ -149,26 +149,6 @@ def decodePubkey (pub : ByteArray) : Option (Nat × Nat) :=
         if yOdd == wantOdd then some (x, y) else none
   else none
 
-def parseStrictDER (sig : ByteArray) : Option (Nat × Nat × UInt8) := do
-  let len := sig.size
-  if len < 9 || len > 73 then none
-  if sig.get! 0 != 0x30 then none
-  if (sig.get! 1).toNat != len - 3 then none
-  let lenR := (sig.get! 3).toNat
-  if 5 + lenR ≥ len then none
-  let lenS := (sig.get! (5 + lenR)).toNat
-  if lenR + lenS + 7 != len then none
-  if sig.get! 2 != 0x02 || lenR == 0 then none
-  if (sig.get! 4 &&& 0x80) != 0 then none
-  if lenR > 1 && sig.get! 4 == 0x00 && (sig.get! 5 &&& 0x80) == 0 then none
-  if sig.get! (lenR + 4) != 0x02 || lenS == 0 then none
-  if (sig.get! (lenR + 6) &&& 0x80) != 0 then none
-  if lenS > 1 && sig.get! (lenR + 6) == 0x00 && (sig.get! (lenR + 7) &&& 0x80) == 0 then none
-  let r := toNatBE (sig.extract 4 (4 + lenR))
-  let s := toNatBE (sig.extract (6 + lenR) (6 + lenR + lenS))
-  let ht := sig.get! (len - 1)
-  some (r, s, ht)
-
 /-- Lax DER parser matching Bitcoin Core's `ecdsa_signature_parse_der_lax`
     (ignoring the trailing sighash byte). -/
 def parseLaxDER (sig : ByteArray) : Option (Nat × Nat) := Id.run do

@@ -129,37 +129,12 @@ private def testSecp256k1 : IO Unit := do
   let sLow := (z + r) % n
   let sLow := if sLow > n / 2 then n - sLow else sLow
   let sHigh := n - sLow
-  -- Helper to encode DER
-  let encodeDerInt (v : Nat) : ByteArray := Id.run do
-    let mut bytes : Array UInt8 := #[]
-    let mut x := v
-    while x > 0 do
-      bytes := bytes.push (x &&& 0xff).toUInt8
-      x := x >>> 8
-    if bytes.isEmpty then bytes := #[0x00]
-    let rev := bytes.reverse
-    if (rev[0]! &&& 0x80) != 0 then
-      ByteArray.mk (#[0x00] ++ rev)
-    else
-      ByteArray.mk rev
-  let encodeDer (rVal sVal : Nat) (ht : UInt8) : ByteArray :=
-    let rb := encodeDerInt rVal
-    let sb := encodeDerInt sVal
-    let body := ByteArray.mk #[0x02, rb.size.toUInt8] ++ rb ++ ByteArray.mk #[0x02, sb.size.toUInt8] ++ sb
-    ByteArray.mk #[0x30, body.size.toUInt8] ++ body ++ ByteArray.mk #[ht]
+  -- Both sLow and sHigh verify because ecdsaVerify normalizes s -> min(s, n - s).
+  let sigLow := PQSB.Script.encodeStrictDER r sLow ⟨1, by decide⟩
+  let sigHigh := PQSB.Script.encodeStrictDER r sHigh ⟨1, by decide⟩
 
-  -- Wait: for k = 1, s = (z + r) % n; if s was > n/2, then k = n - 1 gives r = Gx and s = n - (z + r)%n.
-  -- Either way, both sLow and sHigh satisfy ecdsaVerify because ecdsaVerify normalizes s -> min(s, n-s),
-  -- PROVIDED (z + r) % n == sLow (if (z + r) % n > n/2, then s_for_k1 is (z + r)%n which normalizes to n - s_for_k1).
-  -- Actually, ecdsaVerify(sig(r, s)) checks R.x = (z*w*G + r*w*Q).x where w = min(s, n-s)^-1.
-  -- For Q = G: (z + r) * w * G. If w = ((z + r) % n)^-1, then (z + r)*w = 1 mod n, so R = G!
-  -- If (z + r) % n > n/2, then min(s, n-s) = n - ((z+r)%n), so w = -((z+r)%n)^-1, so R = -G, which STILL has R.x = Gx!
-  -- That's why both s and n - s always pass ECDSA verify!
-  let sigLow := encodeDer r sLow 0x01
-  let sigHigh := encodeDer r sHigh 0x01
-
-  assertTrue "parseStrictDER sigLow" (parseStrictDER sigLow == some (r, sLow, 0x01))
-  assertTrue "parseStrictDER sigHigh" (parseStrictDER sigHigh == some (r, sHigh, 0x01))
+  assertTrue "parseStrictDER sigLow" (PQSB.Script.parseStrictDER sigLow == some (r, sLow, ⟨1, by decide⟩))
+  assertTrue "parseStrictDER sigHigh" (PQSB.Script.parseStrictDER sigHigh == some (r, sHigh, ⟨1, by decide⟩))
   assertTrue "ecdsaVerify compressed low-S" (ecdsaVerify sigLow pubComp digest)
   assertTrue "ecdsaVerify compressed high-S" (ecdsaVerify sigHigh pubComp digest)
   assertTrue "ecdsaVerify uncompressed" (ecdsaVerify sigLow pubUncomp digest)
@@ -388,22 +363,7 @@ private def testMainnetSpends : IO Unit := do
   -- and FindAndDelete removes push(lOrdSig) from lspk, and stripSeparators removes 0xab.
   -- Since ordSig is ~71 bytes and lspk only has 33-byte pubkeys and 20-byte hashes, push(ordSig) is not in lspk,
   -- and we strip 0xab opcodes to form scriptCode.
-  let stripSep (s : ByteArray) : ByteArray := Id.run do
-    let mut out := ByteArray.emptyWithCapacity s.size
-    let mut i := 0
-    while i < s.size do
-      let start := i
-      let op := (s.get! i).toNat
-      i := i + 1
-      if 1 ≤ op && op ≤ 0x4b then i := i + op
-      else if op == 0x4c then i := i + 1 + (s.get! i).toNat
-      else if op == 0x4d then i := i + 2 + (s.get! i).toNat + ((s.get! (i + 1)).toNat <<< 8)
-      else if op == 0x4e then i := i + 4 + (s.get! i).toNat + ((s.get! (i + 1)).toNat <<< 8) +
-                              ((s.get! (i + 2)).toNat <<< 16) + ((s.get! (i + 3)).toNat <<< 24)
-      if op != 0xab then
-        out := out ++ s.extract start (min i s.size)
-    return out
-  let ldig := signatureHashLegacy lstx 0 (stripSep lspk) lht
+  let ldig := signatureHashLegacy lstx 0 (PQSB.Script.stripSeparators lspk) lht
   assertTrue "legacy-124-1 ordinary sig ecdsaVerify" (ecdsaVerify lOrdSig lOrdPub ldig)
 
   -- Verify SHA-1 commitment of scalar openings appears in lspk
@@ -453,11 +413,17 @@ private def isWitnessProgram (spk : ByteArray) : Option (Nat × ByteArray) :=
         some (ver, spk.extract 2 spk.size)
       else none
 
-private def evalWitnessProgram (ops : PQSB.Script.CryptoOps) (ver : Nat) (prog : ByteArray)
+private def evalWitnessProgram (ops : PQSB.Script.CryptoOps) (amount : UInt64) (ver : Nat) (prog : ByteArray)
     (witness : List ByteArray) : Bool :=
   -- Bitcoin Core runs EvalScript(spk/redeem) and checks CastToBool(prog) BEFORE VerifyWitnessProgram.
   if !PQSB.Script.castToBool prog then false
   else if ver == 0 then
+    -- Bitcoin Core interpreter.cpp:1662 fails every v0 signature check when amount < 0 as int64 (amount >= 2^63).
+    let opsWit :=
+      if amount.toNat ≥ (1 <<< 63) then
+        { ops with ecdsaVerify := fun _ _ _ => false }
+      else
+        ops
     if prog.size == 20 then
       -- P2WPKH: witness must be [sig, pub], both ≤ MAX_PUSH
       match witness with
@@ -465,7 +431,7 @@ private def evalWitnessProgram (ops : PQSB.Script.CryptoOps) (ver : Nat) (prog :
         if sig.size > PQSB.Script.MAX_PUSH || pub.size > PQSB.Script.MAX_PUSH then false
         else
           let p2wpkhScript := ByteArray.mk #[0x76, 0xa9, 0x14] ++ prog ++ ByteArray.mk #[0x88, 0xac]
-          PQSB.Script.evalSegwitV0 ops p2wpkhScript [pub, sig]
+          PQSB.Script.evalSegwitV0 opsWit p2wpkhScript [pub, sig]
       | _ => false
     else if prog.size == 32 then
       -- P2WSH
@@ -476,7 +442,7 @@ private def evalWitnessProgram (ops : PQSB.Script.CryptoOps) (ver : Nat) (prog :
         if sha256 witScript != prog then false
         else if witScript.size > PQSB.Script.MAX_SCRIPT then false
         else if witArgs.any (fun item => item.size > PQSB.Script.MAX_PUSH) then false
-        else PQSB.Script.evalSegwitV0 ops witScript witArgs.reverse
+        else PQSB.Script.evalSegwitV0 opsWit witScript witArgs.reverse
     else
       false
   else
@@ -494,7 +460,7 @@ private def evalSpendRecord (spk : ByteArray) (amount : UInt64) (tx : Tx) (input
     match isWitnessProgram spk with
     | some (ver, prog) =>
       if inp.scriptSig.size != 0 then false
-      else evalWitnessProgram ops ver prog inp.witness
+      else evalWitnessProgram ops amount ver prog inp.witness
     | none =>
       if isP2SH spk then
         if !PQSB.Script.evalLegacySpend ops inp.scriptSig spk then false
@@ -509,7 +475,7 @@ private def evalSpendRecord (spk : ByteArray) (amount : UInt64) (tx : Tx) (input
               | some (ver, prog) =>
                 -- SCRIPT_ERR_WITNESS_MALLEATED_P2SH: scriptSig must be the exact minimal push of redeem
                 if inp.scriptSig != PQSB.Script.encodePush redeem then false
-                else evalWitnessProgram ops ver prog inp.witness
+                else evalWitnessProgram ops amount ver prog inp.witness
               | none =>
                 -- SCRIPT_ERR_WITNESS_UNEXPECTED
                 if !inp.witness.isEmpty then false

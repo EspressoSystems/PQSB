@@ -11,7 +11,7 @@ introspection signature of Construction 1. The companion development `introspect
 Theorem 1, as `Introspection.theorem_five`.
 
 - Lean 4.36.0 with Mathlib v4.36.0.
-- 26 Lean files in `PQSB/` (plus `PQSB.lean`), 16,266 lines, 794 theorems, counted by the keyword `theorem`.
+- 26 Lean files in `PQSB/` (plus `PQSB.lean`), 16,268 lines, 794 theorems, counted by the keyword `theorem`.
 - No `sorry`, no `native_decide`, no added axioms. Every declaration depends on at most the three
   standard axioms `propext`, `Classical.choice` and `Quot.sound`. This was checked over every
   declaration of this project in the `PQSB` namespace with `Lean.collectAxioms`.
