@@ -129,6 +129,17 @@ bitcoin-cli sendrawtransaction $(cat lock.spend.hex)
 with the SHA extensions), then the CPU build. The spend is about
 1,060 vB (1,076 vB at levels 87 and 95) and standard, so any node relays it.
 
+**If fees rise after broadcast.** If the signed SegWit PQSB spend is already in the mempool and its single output
+pays an ordinary wallet, the recipient can spend that unconfirmed output in a child transaction that pays for
+both transactions (child pays for parent, or CPFP). For this two-transaction package, the fee rate is the sum of
+the fees divided by the sum of the virtual sizes. The recipient needs enough value to pay the child fee and a
+wallet that can spend the unconfirmed output. If only the recipient controls that output, the sender needs their
+cooperation. The recipient can replace the child to raise the package fee rate without re-signing the PQSB spend.
+
+With the solver and verifier built and `BITCOIN_BIN` set as above, run `python3 tests/recipient_cpfp.py`.
+The test uses one regtest node with the parent already in its mempool. It checks mining after child replacement,
+not whether a package can get a low-fee parent into a peer's mempool.
+
 **Legacy PQSB.**
 
 ```sh
