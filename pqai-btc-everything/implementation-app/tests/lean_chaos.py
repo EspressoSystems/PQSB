@@ -31,9 +31,9 @@ Attacks `PQSB/Script/Core.lean`, `PQSB/Script/SegwitBytecode.lean`, and
   9. Deterministic seeded randomized differential fuzzer (250+ generated VM & signature/multisig cases;
      excludes only unmodeled 0xb1/0xb2 CLTV/CSV unused by PQSB locks).
  10. Mutation-testing harness strictly inside `tempfile.TemporaryDirectory()` (zero workspace pollution):
-     copies `pqsb-lean/PQSB/Script/SegwitBytecode.lean`, applies 10 targeted single-point source
+     copies `pqsb-lean/PQSB/Script/SegwitBytecode.lean`, applies 12 targeted single-point source
      mutations, compiles and evaluates the mutated Lean definitions via `lake env lean --run`,
-     and verifies 10/10 kills on both emitter byte-equality conformance and live spend verification.
+     and verifies 12/12 kills on both emitter byte-equality conformance and live spend verification.
 """
 import argparse
 import hashlib
@@ -1345,6 +1345,7 @@ def build_chaos_corpus(seed=20261207):
     add_vm_both("within_lo_lt", num(4) + num(5) + num(10) + bytes([OP_WITHIN]), False)
     add_vm_both("within_hi_lt", num(9) + num(5) + num(10) + bytes([OP_WITHIN]), True)
     add_vm_both("within_hi_eq", num(10) + num(5) + num(10) + bytes([OP_WITHIN]), False)
+    add_vm_both("within_hi_gt", num(11) + num(5) + num(10) + bytes([OP_WITHIN]), False)
 
     add_vm_both("lte_eq", num(3) + num(3) + bytes([OP_LESSTHANOREQUAL]), True)
     add_vm_both("lte_lt", num(2) + num(3) + bytes([OP_LESSTHANOREQUAL]), True)
@@ -1352,9 +1353,11 @@ def build_chaos_corpus(seed=20261207):
 
     add_vm_both("lt_lt", num(2) + num(3) + bytes([OP_LESSTHAN]), True)
     add_vm_both("lt_eq", num(3) + num(3) + bytes([OP_LESSTHAN]), False)
+    add_vm_both("lt_gt", num(4) + num(3) + bytes([OP_LESSTHAN]), False)
 
     add_vm_both("gt_gt", num(4) + num(3) + bytes([OP_GREATERTHAN]), True)
     add_vm_both("gt_eq", num(3) + num(3) + bytes([OP_GREATERTHAN]), False)
+    add_vm_both("gt_lt", num(2) + num(3) + bytes([OP_GREATERTHAN]), False)
 
     add_vm_both("gte_eq", num(3) + num(3) + bytes([OP_GREATERTHANOREQUAL]), True)
     add_vm_both("gte_gt", num(4) + num(3) + bytes([OP_GREATERTHANOREQUAL]), True)
@@ -1363,6 +1366,7 @@ def build_chaos_corpus(seed=20261207):
     add_vm_both("max_2_5", num(2) + num(5) + bytes([OP_MAX]) + num(5) + bytes([OP_EQUAL]), True)
     add_vm_both("max_5_2", num(5) + num(2) + bytes([OP_MAX]) + num(5) + bytes([OP_EQUAL]), True)
     add_vm_both("min_2_5", num(2) + num(5) + bytes([OP_MIN]) + num(2) + bytes([OP_EQUAL]), True)
+    add_vm_both("min_5_2", num(5) + num(2) + bytes([OP_MIN]) + num(2) + bytes([OP_EQUAL]), True)
 
     add_vm_both("sub_5_2", num(5) + num(2) + bytes([OP_SUB]) + num(3) + bytes([OP_EQUAL]), True)
     add_vm_both("1sub_5", num(5) + bytes([OP_1SUB]) + num(4) + bytes([OP_EQUAL]), True)
@@ -1383,8 +1387,26 @@ def build_chaos_corpus(seed=20261207):
     add_vm_both("boolor_00", bytes([OP_0, OP_0, OP_BOOLOR]), False)
     add_vm_both("numnotequal_12", bytes([OP_1, OP_2, OP_NUMNOTEQUAL]), True)
     add_vm_both("numnotequal_22", bytes([OP_2, OP_2, OP_NUMNOTEQUAL]), False)
+    add_vm_both("numequal_22", bytes([OP_2, OP_2, OP_NUMEQUAL]), True)
+    add_vm_both("numequal_23", bytes([OP_2, OP_3, OP_NUMEQUAL]), False)
 
-    # Stack manipulation opcodes (exact order & depth checks)
+    # Stack manipulation, altstack, and upgradable NOP opcodes
+    add_vm_both("fromaltstack_pops", bytes([OP_1, OP_TOALTSTACK, OP_FROMALTSTACK, OP_FROMALTSTACK]), False)
+    add_vm_both("swap_exact", bytes([OP_1, OP_2, OP_SWAP, OP_1, OP_EQUALVERIFY, OP_2, OP_EQUAL]), True)
+    add_vm_both(
+        "3dup_exact",
+        bytes([
+            OP_1, OP_2, OP_3, OP_3DUP,
+            OP_3, OP_EQUALVERIFY, OP_2, OP_EQUALVERIFY, OP_1, OP_EQUALVERIFY,
+            OP_3, OP_EQUALVERIFY, OP_2, OP_EQUALVERIFY, OP_1, OP_EQUAL,
+        ]),
+        True,
+    )
+    add_vm_both("nop1_ok", bytes([OP_NOP1, OP_1]), True)
+    add_vm_both("nop4_ok", bytes([OP_NOP4, OP_1]), True)
+    add_vm_both("nop10_ok", bytes([OP_NOP10, OP_1]), True)
+    add_vm_both("checkmultisig_neg_ns_aborts", bytes([OP_0, OP_1NEGATE]) + push(pub_comp_even) + bytes([OP_1, OP_CHECKMULTISIG]), False)
+    add_vm_both("checkmultisig_neg_ns_not_aborts", bytes([OP_0, OP_1NEGATE]) + push(pub_comp_even) + bytes([OP_1, OP_CHECKMULTISIG, OP_NOT]), False)
     add_vm_both(
         "verify_pops_top",
         bytes([OP_2, OP_1, OP_VERIFY, OP_DEPTH, OP_1, OP_EQUALVERIFY, OP_2, OP_EQUAL]),
@@ -1535,6 +1557,28 @@ def build_chaos_corpus(seed=20261207):
         r_l, s_l = ecc.sign(sk_even, z_l)
         tx_l.inputs[0].script_sig = push(ecc.der(r_l, s_l, 0x01))
         add("10_opcode_boundaries", f"amt/legacy_cs_{amt_label}", spk_l, amt_val, tx_l, expected=True)
+
+        # P2SH-P2WSH at 2^63-1 vs 2^63
+        redeem_wsh = b"\x00\x20" + hashlib.sha256(ws_cs).digest()
+        spk_p2sh_wsh = b"\xa9\x14" + hashlib.new("ripemd160", hashlib.sha256(redeem_wsh).digest()).digest() + b"\x87"
+        tx_pwsh = Tx(version=2)
+        tx_pwsh.inputs.append(Input("11" * 32, 0, script_sig=push(redeem_wsh), witness=[b"", ws_cs]))
+        tx_pwsh.outputs.append((1000, bytes([OP_1])))
+        z_pwsh = full_bip143_digest(tx_pwsh, 0, ws_cs, amt_val, 0x01)
+        r_pwsh, s_pwsh = ecc.sign(sk_even, z_pwsh)
+        tx_pwsh.inputs[0].witness[0] = ecc.der(r_pwsh, s_pwsh, 0x01)
+        add("10_opcode_boundaries", f"amt/p2sh_p2wsh_cs_{amt_label}", spk_p2sh_wsh, amt_val, tx_pwsh, expected=expect_sw_cs)
+
+        # P2SH-P2WPKH at 2^63-1 vs 2^63
+        redeem_wpkh = b"\x00\x14" + pkh
+        spk_p2sh_wpkh = b"\xa9\x14" + hashlib.new("ripemd160", hashlib.sha256(redeem_wpkh).digest()).digest() + b"\x87"
+        tx_pwpkh = Tx(version=2)
+        tx_pwpkh.inputs.append(Input("11" * 32, 0, script_sig=push(redeem_wpkh), witness=[b"", pub_comp_even]))
+        tx_pwpkh.outputs.append((1000, bytes([OP_1])))
+        z_pwpkh = full_bip143_digest(tx_pwpkh, 0, p2wpkh_code, amt_val, 0x01)
+        r_pwpkh, s_pwpkh = ecc.sign(sk_even, z_pwpkh)
+        tx_pwpkh.inputs[0].witness[0] = ecc.der(r_pwpkh, s_pwpkh, 0x01)
+        add("10_opcode_boundaries", f"amt/p2sh_p2wpkh_{amt_label}", spk_p2sh_wpkh, amt_val, tx_pwpkh, expected=expect_sw_cs)
 
     return records, cat_counts, pinned
 
