@@ -1886,7 +1886,8 @@ body:not(.learn) #learn { display: none; }
       <p class="mute" id="sw_first">Set up the vault's secrets in step 1 first: its address then shows here.</p>
       <div id="addr_box" class="hidden">
        <div id="sw_manual">
-        <p class="mute">This is the address of your PQSB vault, fund it to make your bitcoin quantum safe.</p>
+        <p class="warn">Use a fresh SegWit vault address for every payment. A repeat payment can confirm even
+          after this vault has been spent, but PQSB does not support spending the repeat payment with the same lock.</p>
         <div class="address" id="address"></div>
         <div class="row"><button class="quiet" onclick="copy('address')">Copy address</button></div>
        <div class="mainonly">
@@ -2319,7 +2320,7 @@ async function refresh(force) {
     `transaction, about ${n(fv)} vB, and the spend, about ${n(sv)} vB. At 2 sat/vB their fees are about ${n(2 * fv)} and ${n(2 * sv)} sats, ` +
     `${n(2 * (fv + sv))} sats in all, taken from the coin you deposit. Deposit at least ${n(2 * fv + 10000)} sats at that rate: ` +
     `the funding's fee and the 10,000 sats the vault must hold.` : '';
-  el('sw_amount').textContent = seg ? `Send one payment only: a vault holds one payment and is spent once. Any amount works above the ` +
+  el('sw_amount').textContent = seg ? `Any amount works above the ` +
     `spend's fee, which is taken from it: about ${n(sv)} vB, so ${n(2 * sv)} sats at 2 sat/vB.` : '';
   const hint = !reg || funded ? '' : !made ? (seg ? '' : "Set up the vault's secrets in step 1 first.")
     : up ? '' : 'Start the regtest node, under Regtest at the top of the page: its wallet funds the vault with one click.';
