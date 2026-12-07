@@ -103,6 +103,7 @@ about the earlier lock without pins, which the paper does not contain.
 | Section 6.4 | Nonce count without the signer's filter, `1/(W ∏ a_i) ≈ 2^39.717` at the 88-bit lengths. The paper's `2^39.791` includes the estimated factor 0.95, which is not proved | `segwit_nonce_88`, `segwit_nonce_count_88`, `segwit_nonce_other` | `PinsParams` |
 | Section 6.4, Table 1 (last row), Table 2 | The 91.42-bit lock, with 110 commitments, eight positions and four pins: `W = 109·106·103·100·102·101·100·99 = 12137418536760000 ≈ 2^53.43`; at least 24 arrangements, in multiples of 24; forgery target 91.415 bits, with terms `2^-91.4150` and `2^-118.3733`, for a disclosure with at most 24 arrangements; nonce count without the signer's filter `≈ 2^42.614` (the paper's `2^42.64` includes the estimated fraction `f`); 201 operations, 45 witness items, 33 signature checks. The script size of 2,629 bytes is not formalized | `pinWays_segwit91`, `card_picks_segwit91`, `pinWays_segwit91_log`, `arrangementCount_segwit91`, `segwit_target_91`, `segwit_terms_91`, `segwit_forgery_91`, `segwit_nonce_91`, `segwit91_resources` | `PinsLevel91` |
 | Section 6.3, "Resources"; Appendix C (PQSB-segwit implementation), "Resource counts" and "Transaction size" | 201 operations; `N ≤ 402 - 31h - 11p`, so at most 79 commitments; 1,985 script bytes; witness at most 3,909 bytes, weight 4,411, 1,103 virtual bytes | `segwit_ops`, `pinOps_le_iff`, `segwit_max_commitments`, `segwit_bytes`, `segwit_witness`, `segwit_witness_items` | `PinsResources` |
+| Appendix C (PQSB-segwit implementation), "Selection and opening checks"; the pool rule of Section 6.2 | In a restricted model of Script on byte strings (item 9 below), for the script up to its first `OP_OVER`: on the canonical witness of any choice of depths in the pool (and pin depths in the shortened pool), above any bottom frame and within the resource limits, the script succeeds exactly when every `HASH160` check of an opening and every `RIPEMD160` check of a tag holds, and then leaves the items `B`, opening, `A`, `T` of every position, in order, above the frame. The entries checked are those that `picks` takes, also when commitments have equal bytes. The part counts `5h + 6p - [p > 0] + ⌈(N - h - p)/2⌉` operations and `h` `HASH160` and `p` `RIPEMD160` checks, and its stack is at most `N + 1` items higher than the witness and frame. For 79/9/4, 88/8/6 and 110/8/4 (commitments, positions, pins) its bytes are those of `script_of` in `qsb2/p2wsh_pins.py` | `prefix_run`, `byte_prefix_correspondence`, `byte_prefix_success_iff`, `schedule_picks`, `positional_nodup`, `prefix_counts`, `prefix_peak`, `successful_peak`, `prefix_bytes`, `Certificates.emitter_79_9_4`, `Certificates.emitter_88_8_6`, `Certificates.emitter_110_8_4` | `Prefix*` |
 | Not in the paper: earlier lock without pins | Expected position lookups `Q_lookup`, and `Q_nonce = 1/θ`, for `N` commitments and `h` positions | `segwit_nopins_lookups` | `Work` |
 | Not in the paper: earlier lock without pins | `Q_nonce ≈ 2^37.886` and `Q_lookup ≈ 2^37.890` for 90 commitments and ten positions | `segwit_nopins_Q_nonce`, `segwit_nopins_Q_lookup` | `Params` |
 | Not in the paper: earlier lock without pins | Target 80.195 bits, with terms `2^-80.209` and `2^-86.875`; other lengths give 64.209, 72.209, 88.194, 96.193 and 104.189 bits | `segwit_nopins_target_80`, `segwit_nopins_terms_80`, `segwit_nopins_curve_targets` | `Params` |
@@ -169,6 +170,17 @@ paper's informal statement have to be compared by a reader.
 8. **Shared digests.** `relaxed_alpha_shared` takes `z_0 = z_{i+1}` and `z_1 = z_i` at position
    `i`, following `d_i = (z_i - z_{i-1}) / κ` in Appendix B. `relaxed_alpha_shared'` proves the
    same bound with the two roles exchanged.
+9. **The script up to the first `OP_OVER`** (`Prefix*.lean`) runs in a model of Script with byte
+   strings as stack elements and only the instructions it uses: pushes, `OP_PICK`, `OP_ROLL`,
+   `OP_ADD`, `OP_HASH160`, `OP_RIPEMD160`, `OP_EQUALVERIFY`, `OP_DROP` and `OP_2DROP`. A script
+   number is accepted only in its shortest nonnegative form of at most four bytes. Bitcoin Core
+   requires the shortest form only under the standardness flag `MINIMALDATA`; under the
+   consensus rules alone it also accepts longer encodings, which the model rejects. `HASH160`
+   and `RIPEMD160` are arbitrary functions with 20-byte results. The limits of 10,000 bytes, 201
+   operations, 1,000 stack items and 520-byte elements are checked for this part of the script,
+   before it runs. The witness is canonical: from the top, each position gives its index as a
+   script number, then `B`, the opening, `A`, `T` and, at a pinned position, its tag. The model
+   was compared with Bitcoin Core's interpreter by reading its source; no proof relates the two.
 
 ## Not formalized in this library
 
@@ -188,9 +200,11 @@ paper's informal statement have to be compared by a reader.
   and `CODESEPARATOR`). Only arithmetic that Lemma 2 relies on is checked (`legacy_depths`,
   `legacy_boundary`, the resource counts of PQSB-legacy).
 - **PQSB-segwit**: the factor 0.95 in the signer's success probability, which the paper estimates by
-  sampling; that the script follows the pool rule (Appendix C argues this, and it needs a
-  semantics of the Script interpreter); and hashes and tags, which are not modelled, entries
-  being indices.
+  sampling; that every witness the script accepts follows the pool rule (Appendix C argues
+  this, and it needs a semantics of the Script interpreter; `Prefix*.lean` proves only that a
+  canonical witness, in the model of item 9, is accepted exactly when the openings and tags of
+  the entries of the pool rule check); and, in `Pins*.lean`, hashes and tags, which are not
+  modelled there, entries being indices.
 - **Proposition 3**: its last sentence, that the factors of the slots multiply, and the case of
   equal subset sizes, which the paper leaves open.
 - **Appendix E**: the reused-subset-hash correction (`δ`, `W_+`) and the moments of `T_ρ`.
@@ -225,3 +239,12 @@ paper's informal statement have to be compared by a reader.
 | `PinsResources.lean` | resource counts of the lock with pins (Appendix C) |
 | `PinsLevel91.lean` | the 91.42-bit lock of Table 1: count `W`, arrangements, forgery target, nonce count, resources |
 | `Toy.lean` | a model of the hypotheses |
+| `PrefixMachine.lean` | the model of Script of item 9: instructions, script numbers, stack access |
+| `PrefixMacros.lean` | one position of the script: the check of the opening and the check of the tag |
+| `Prefix.lean` | the script up to the first `OP_OVER`, depth schedules, `prefix_run` |
+| `PrefixLimits.lean` | serialization, resource limits, operation, height and byte counts |
+| `PrefixBytes.lean` | parsing; `prefix_run` for the script bytes |
+| `PrefixPool.lean` | depth schedules and the pool rule of `Pins.lean` |
+| `PrefixExamples.lean` | checks by evaluation: encodings, a synthetic lock, rejections |
+| `PrefixCertificates.lean` | the bytes of `script_of` for three layouts, generated by `scripts/prefix_certificates.py` |
+| `PrefixAudit.lean` | axioms of the main results; not imported by `PQSB.lean` (`lake build PQSB.PrefixAudit`) |
