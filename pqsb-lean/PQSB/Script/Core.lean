@@ -2,8 +2,10 @@
 Practical Quantum Safe Bitcoin: Lean 4 formalization.
 
 Consensus-faithful raw-`ByteArray` operational semantics for Bitcoin Script
-(`VERIFY_ALL_PRE_TAPROOT`: P2SH, DERSIG, NULLDUMMY, CLTV/CSV, WITNESS;
-no relay-only rules such as MINIMALDATA, LOW_S, NULLFAIL, STRICTENC, or SIGPUSHONLY).
+(`VERIFY_ALL_PRE_TAPROOT`: P2SH, DERSIG, NULLDUMMY, WITNESS; `OP_CHECKLOCKTIMEVERIFY`
+(`0xb1`) and `OP_CHECKSEQUENCEVERIFY` (`0xb2`) are unmodeled and return `none`, as PQSB
+locks do not use timelock opcodes; no relay-only rules such as MINIMALDATA, LOW_S,
+NULLFAIL, STRICTENC, or SIGPUSHONLY).
 
 The interpreter operates directly on `Stack := List ByteArray` (top of stack at head,
 index `0`) with zero role tags. Cryptographic primitives are split into:
