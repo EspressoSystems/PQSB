@@ -3,6 +3,8 @@ import ScriptConformance.Hash
 import ScriptConformance.Secp256k1
 import ScriptConformance.Tx
 import ScriptConformance.SigHash
+import PQSB.Script.Core
+import PQSB.Script.SegwitBytecode
 
 open ScriptConformance.Hex
 open ScriptConformance.Hash
@@ -416,15 +418,127 @@ def runSelfTest : IO UInt32 := do
   IO.println "ScriptConformance --self-test: ALL PASSED"
   return 0
 
+private def mkCryptoOps (tx : Tx) (inputIndex : Nat) (amount : UInt64) : PQSB.Script.CryptoOps where
+  sha1 := sha1
+  sha256 := sha256
+  ripemd160 := ripemd160
+  sigHash := fun ver sc ht =>
+    let isWit := match ver with
+      | .witnessV0 => true
+      | .base => false
+    signatureHash tx inputIndex amount isWit sc ht
+  ecdsaVerify := ecdsaVerify
+
+private def isP2WSH (spk : ByteArray) : Bool :=
+  spk.size == 34 && spk[0]! == 0x00 && spk[1]! == 0x20
+
+private def isP2SH (spk : ByteArray) : Bool :=
+  spk.size == 23 && spk[0]! == 0xa9 && spk[1]! == 0x14 && spk[22]! == 0x87
+
+private def evalSpendRecord (spk : ByteArray) (amount : UInt64) (tx : Tx) (inputIndex : Nat) : Bool :=
+  if inputIndex ≥ tx.inputs.size then false
+  else
+    let inp := tx.inputs[inputIndex]!
+    let ops := mkCryptoOps tx inputIndex amount
+    if isP2WSH spk then
+      if inp.scriptSig.size != 0 then false
+      else if inp.witness.isEmpty then false
+      else
+        let witScript := inp.witness.getLast!
+        let witArgs := inp.witness.dropLast
+        if sha256 witScript != spk.extract 2 34 then false
+        else if witScript.size > PQSB.Script.MAX_SCRIPT then false
+        else if witArgs.any (fun item => item.size > PQSB.Script.MAX_PUSH) then false
+        else PQSB.Script.evalSegwitV0 ops witScript witArgs.reverse
+    else if isP2SH spk then
+      if !PQSB.Script.evalLegacySpend ops inp.scriptSig spk then false
+      else match parsePushes inp.scriptSig with
+        | none => false
+        | some pushes =>
+          if pushes.isEmpty then false
+          else
+            let redeem := pushes[pushes.size - 1]!
+            let stTail := (pushes.toList.dropLast).reverse
+            if isP2WSH redeem then
+              if inp.witness.isEmpty then false
+              else
+                let witScript := inp.witness.getLast!
+                let witArgs := inp.witness.dropLast
+                if sha256 witScript != redeem.extract 2 34 then false
+                else if witScript.size > PQSB.Script.MAX_SCRIPT then false
+                else if witArgs.any (fun item => item.size > PQSB.Script.MAX_PUSH) then false
+                else PQSB.Script.evalSegwitV0 ops witScript witArgs.reverse
+            else
+              PQSB.Script.evalLegacyScript ops redeem stTail
+    else
+      PQSB.Script.evalLegacySpend ops inp.scriptSig spk
+
+private def runBatch : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let mut line ← stdin.getLine
+  while !line.isEmpty do
+    let trimmed := line.trimAscii.toString
+    if !trimmed.isEmpty then
+      let parts := (trimmed.splitOn " ").filter (fun s => !s.isEmpty)
+      if parts.length != 4 then
+        IO.println "?"
+      else
+        let spkOpt := fromHex parts[0]!
+        let amtOpt := parts[1]!.toNat?
+        let txOpt := (fromHex parts[2]!).bind parseTx
+        let idxOpt := parts[3]!.toNat?
+        match spkOpt, amtOpt, txOpt, idxOpt with
+        | some spk, some amt, some tx, some idx =>
+          if amt ≥ (1 <<< 64) then
+            IO.println "?"
+          else
+            let ok := evalSpendRecord spk amt.toUInt64 tx idx
+            IO.println (if ok then "1" else "0")
+        | _, _, _, _ => IO.println "?"
+    line ← stdin.getLine
+  return 0
+
+private def runEmitSegwit : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let mut line ← stdin.getLine
+  while !line.isEmpty do
+    let trimmed := line.trimAscii.toString
+    if !trimmed.isEmpty then
+      let parts := (trimmed.splitOn " ").filter (fun s => !s.isEmpty)
+      if parts.length != 6 then
+        IO.eprintln s!"emit-segwit: expected 6 fields, got {parts.length}"
+        return 1
+      let some n := parts[0]!.toNat? | do IO.eprintln "bad N"; return 1
+      let some h := parts[1]!.toNat? | do IO.eprintln "bad h"; return 1
+      let some p := parts[2]!.toNat? | do IO.eprintln "bad p"; return 1
+      let some pub := fromHex parts[3]! | do IO.eprintln "bad pub"; return 1
+      let comStrs := if parts[4]! == "-" then [] else parts[4]!.splitOn ","
+      let limStrs := if parts[5]! == "-" then [] else parts[5]!.splitOn ","
+      if comStrs.length != n || limStrs.length != h then
+        IO.eprintln s!"emit-segwit: count mismatch (coms={comStrs.length}/{n}, lims={limStrs.length}/{h})"
+        return 1
+      let mut comArr : Array ByteArray := Array.mkEmpty n
+      for cs in comStrs do
+        match fromHex cs with
+        | some cb => comArr := comArr.push cb
+        | none => IO.eprintln "bad com hex"; return 1
+      let mut limArr : Array Nat := Array.mkEmpty h
+      for ls in limStrs do
+        match ls.toNat? with
+        | some ln => limArr := limArr.push ln
+        | none => IO.eprintln "bad limit nat"; return 1
+      let coms : Fin n → ByteArray := fun j => comArr[j.val]!
+      let limits : Fin h → Nat := fun i => limArr[i.val]!
+      let script := PQSB.Script.segwitPinScript coms pub limits p
+      IO.println (toHex script)
+    line ← stdin.getLine
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--self-test"] => runSelfTest
-  | ["--batch"] =>
-    IO.eprintln "pqsb-script-check --batch: UNWIRED (awaiting PQSB.Script.Core)"
-    return 2
-  | ["--emit-segwit"] =>
-    IO.eprintln "pqsb-script-check --emit-segwit: UNWIRED (awaiting PQSB.Script.SegwitBytecode)"
-    return 2
+  | ["--batch"] => runBatch
+  | ["--emit-segwit"] => runEmitSegwit
   | _ =>
     IO.eprintln "Usage: pqsb-script-check [--self-test | --batch | --emit-segwit]"
     return 1

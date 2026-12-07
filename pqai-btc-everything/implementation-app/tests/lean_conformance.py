@@ -20,7 +20,7 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_ROOT = os.path.dirname(os.path.dirname(APP_DIR))
 sys.path.insert(0, APP_DIR)
 
-from qsb2 import ecc, model  # noqa: E402
+from qsb2 import ecc, model, p2wsh_pins  # noqa: E402
 from qsb2.script import (  # noqa: E402
     OP_0,
     OP_1,
@@ -39,7 +39,9 @@ from qsb2.script import (  # noqa: E402
     encode_num,
     find_and_delete,
     num,
+    parse as parse_script,
     push,
+    push_value,
     sha256d,
     strip_separators,
 )
@@ -477,6 +479,71 @@ def test_fail_closed_harness():
             pass
 
 
+def check_emit_segwit(lean_bin):
+    """Verify PQSB.Script.segwitPinScript == qsb2/p2wsh_pins.py:script_of byte-for-byte."""
+    cases = []
+    pub = b"\x02" + b"\x11" * 32
+
+    # 1. All p2wsh_pins.LEVELS (64, 72, 80, 87, 88, 95)
+    for lvl, (limits, n_coms, p_pins) in sorted(p2wsh_pins.LEVELS.items()):
+        coms = [hashlib.sha256(f"com-{lvl}-{j}".encode()).digest()[:20] for j in range(n_coms)]
+        cases.append((f"LEVELS[{lvl}] ({n_coms},{len(limits)},{p_pins})", coms, pub, list(limits), p_pins, None))
+
+    # 2. Direct (110, 8, 4) (PinsLevel91.lean)
+    limits_91 = [55] + [59] * 7
+    coms_91 = [hashlib.sha256(f"com-91-{j}".encode()).digest()[:20] for j in range(110)]
+    cases.append(("PinsLevel91 (110,8,4)", coms_91, pub, limits_91, 4, None))
+
+    # 3. 96-bit (79, 9, 4) (PinsParams.lean)
+    limits_96 = [54] + [59] * 8
+    coms_96 = [hashlib.sha256(f"com-96-{j}".encode()).digest()[:20] for j in range(79)]
+    cases.append(("PinsParams96 (79,9,4)", coms_96, pub, limits_96, 4, None))
+
+    # 4. Archived mainnet/pins-88-1 (N=79, h=9, p=4, limits=(55,59*8))
+    with open(os.path.join(MAINNET_DIR, "pins-88-1-spend.hex")) as f:
+        stx = parse_tx(bytes.fromhex(f.read().strip()))
+    wit_script = stx.inputs[0].witness[-1]
+    items = [(o, push_value(o, it)) for o, it in parse_script(wit_script)]
+    # First 79 pushes are C_79 .. C_1 in reverse order; last push before OP_CHECKSIG is pub
+    coms_rev = [pv for (_, pv) in items[:79]]
+    assert len(coms_rev) == 79 and all(c is not None and len(c) == 20 for c in coms_rev)
+    coms_mainnet = list(reversed(coms_rev))
+    pub_mainnet = items[-2][1]
+    assert pub_mainnet is not None and len(pub_mainnet) == 33
+    limits_88, n_88, p_88 = p2wsh_pins.LEVELS[88]
+    assert n_88 == 79
+    cases.append(("mainnet/pins-88-1", coms_mainnet, pub_mainnet, list(limits_88), p_88, wit_script))
+
+    lines = []
+    for _, coms, pk, lims, p_pins, _ in cases:
+        coms_str = ",".join(c.hex() for c in coms)
+        lims_str = ",".join(str(x) for x in lims)
+        lines.append(f"{len(coms)} {len(lims)} {p_pins} {pk.hex()} {coms_str} {lims_str}")
+
+    proc = subprocess.run(
+        [lean_bin, "--emit-segwit"],
+        input="\n".join(lines) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+        shell=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"pqsb-script-check --emit-segwit failed ({proc.returncode}): {proc.stderr}")
+    out_lines = proc.stdout.splitlines()
+    if len(out_lines) != len(cases):
+        raise RuntimeError(f"--emit-segwit line count mismatch: expected {len(cases)}, got {len(out_lines)}")
+
+    for (label, coms, pk, lims, p_pins, expected_raw), lean_hex in zip(cases, out_lines):
+        py_bytes = p2wsh_pins.script_of(coms, pk, lims, p_pins)
+        lean_bytes = bytes.fromhex(lean_hex)
+        if lean_bytes != py_bytes:
+            raise AssertionError(f"segwitPinScript != script_of for {label}")
+        if expected_raw is not None and lean_bytes != expected_raw:
+            raise AssertionError(f"segwitPinScript != mainnet witnessScript for {label}")
+    return len(cases)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Fail-closed PQSB Lean 4 Script conformance harness")
     ap.add_argument("--verify-vectors-only", action="store_true",
@@ -512,10 +579,17 @@ def main():
         return 0
 
     # Full differential mode (post-Core merge)
+    emit_count = check_emit_segwit(lean_bin)
+    print(f"[ok] segwitPinScript == qsb2/p2wsh_pins.py:script_of byte-for-byte on all {emit_count} lock configs")
+
     lean_res = run_verifier_batch(lean_bin, ["--batch"], [(v[0], v[1], v[2], v[3], v[4]) for v in vectors])
+    mismatches = []
     for v, o_got, l_got in zip(vectors, oracle_res, lean_res):
         if o_got != l_got:
-            raise AssertionError(f"Differential mismatch on {v[0]}: qsb_verify={o_got}, lean={l_got}")
+            mismatches.append((v[0], o_got, l_got))
+    if mismatches:
+        details = "\n".join(f"  {n}: qsb_verify={o}, lean={l}" for n, o, l in mismatches)
+        raise AssertionError(f"Differential mismatches ({len(mismatches)}/{len(vectors)}):\n{details}")
     print(f"[ok] pqsb-script-check --batch matched qsb_verify on all {len(vectors)} vectors")
     print("lean_conformance.py: ALL PASSED")
     return 0
