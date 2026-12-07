@@ -173,6 +173,8 @@ exact transaction without signing again. An older vault with an existing spend f
 to sign. Keep the vault on a local filesystem and use a single working copy. A second copy of the secrets or an
 old backup cannot see changes made to the first; never sign again from it. Upgrade every signer that uses the vault.
 
+Both signers reject supplied funding with individual or total output values outside Bitcoin's money range.
+This is a local check; it does not show that the funding is confirmed or unspent.
 The SegWit signer checks the supplied funding transaction, output index, lock script and amount before the
 search. The page asks for confirmation if the fee exceeds 150 sat/vB or half the coin. The CLI wizard also
 asks about these fees. On mainnet the page asks before spending funding it has not observed mined.

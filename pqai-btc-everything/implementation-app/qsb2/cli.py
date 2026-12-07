@@ -296,13 +296,17 @@ def _p2wsh_coin(a, lock):
     m = re.fullmatch(r'([0-9a-fA-F]{64}):(\d{1,6})', a.outpoint)
     if not m: sys.exit('--outpoint is TXID:OUTPUT: a txid of 64 hex characters, and the number of its output')
     if a.amount <= 0 or a.fee <= 0: sys.exit('--amount and --fee are in sats, above 0')
-    if not a.funding: return
-    try: f = parse_tx(bytes.fromhex(open(a.funding).read().strip()))
+    if not a.funding: return None
+    with open(a.funding) as f: raw = f.read().strip()
+    try: f = parse_tx(bytes.fromhex(raw))
     except (ValueError, IndexError): sys.exit(f'{a.funding} is not a transaction, as hex')
+    try: f.check_output_values()
+    except ValueError as e: sys.exit(f'not signing: {e}')
     if f.txid() != m.group(1).lower(): sys.exit('--funding is not the transaction of --outpoint')
     v = int(m.group(2))
     if v >= len(f.outputs) or f.outputs[v] != (a.amount, b'\x00\x20' + hashlib.sha256(lock.script).digest()):
         sys.exit('that output of the funding transaction does not pay this lock the amount of --amount')
+    return raw
 
 
 def cmd_p2wsh_spend(a):
@@ -315,12 +319,12 @@ def _build_p2wsh_spend(a, d):
         sys.exit('mainnet spend requires --funding and a built consensus verifier')
     _require_mainnet_verifier(d['network'])
     lock = p2wsh_pins.from_json(d)
-    _p2wsh_coin(a, lock)
+    funding_hex = _p2wsh_coin(a, lock)
     most = lock.spend_vsize(script_of_address(a.to, d['network'])) if hasattr(lock, 'spend_vsize') else 0   # before the search,
     if a.fee < most - 1 and not a.low_fee: sys.exit(_low_fee(a.fee, most))                                   # which can be long
     tx = p2wsh_build_spend(lock, d['network'], a.outpoint, a.amount, a.to, a.fee, 'python' if a.python else a.solver)
     good, why, _ = model.run(lock.script, tx.inputs[0].witness[:-1], tx, 0, a.amount, legacy=False)
-    c = check.consensus(tx.serialize().hex(), open(a.funding).read().strip(), tx.inputs[0].vout) if a.funding else None
+    c = check.consensus(tx.serialize().hex(), funding_hex, tx.inputs[0].vout) if funding_hex is not None else None
     print(f'model: {why}; consensus library: {_yes(c) if a.funding else "not run (no --funding)"}; '
           f'relay rules: {model.p2wsh_relay_rules(tx.inputs[0].witness) or "all hold"}; vsize {tx.vsize():,}')
     if d['network'] == 'main' and c is not True: sys.exit('mainnet spend requires funding and a passing consensus verifier')
@@ -407,6 +411,8 @@ def parse_funding(raw, script, output=None):
     lock more than once is refused unless --output names the one to spend: a lock is spent once, so the others stay
     locked for good."""
     t = parse_tx(raw)
+    try: t.check_output_values()
+    except ValueError as e: sys.exit(f'not signing: {e}')
     hits = [(i, v) for i, (v, spk) in enumerate(t.outputs) if spk == script]
     if not hits: raise SystemExit('no output of this transaction pays the lock')
     named = ', '.join(f'output {i} with {v:,} sats' for i, v in hits)

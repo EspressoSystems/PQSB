@@ -15,7 +15,7 @@ from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from qsb2 import cli
+from qsb2 import cli, tx as txm
 from tools import pqsb_app as app, pqsb_cli as wizard
 
 
@@ -39,6 +39,77 @@ def crash_before_publish(lock):
         write(path, text)
     with patch.object(cli, '_atomic_private_write', interrupted):
         cli._sign_once(SimpleNamespace(file=lock), lambda *_: DummyTx())
+
+
+class FundingValueTests(unittest.TestCase):
+    def test_money_range_accepts_zero_and_the_exact_limit(self):
+        fund = txm.Tx()
+        fund.outputs = [(0, b''), (txm.MAX_MONEY - 1, b''), (1, b'')]
+        fund.check_output_values()
+
+    def test_money_range_requires_each_value_and_the_total_to_fit(self):
+        for amounts, message in (
+            ((-1, 2), 'an output amount'),
+            ((txm.MAX_MONEY + 1,), 'an output amount'),
+            ((txm.MAX_MONEY, 1), 'total output amount'),
+        ):
+            with self.subTest(amounts=amounts):
+                fund = txm.Tx()
+                fund.outputs = [(value, b'') for value in amounts]
+                with self.assertRaisesRegex(ValueError, message):
+                    fund.check_output_values()
+
+    def test_invalid_funding_refuses_both_signers_without_consuming_vault(self):
+        for mode, command, builder in (
+            ('segwit', cli.cmd_p2wsh_spend, 'p2wsh_build_spend'),
+            ('legacy', cli.cmd_legacy_spend, 'legacy_build_spend'),
+        ):
+            lock = app.LOCKS[mode].level(64 if mode == 'segwit' else 92)
+            script = txm.script_of_address(txm.p2wsh_address('regtest', lock.script), 'regtest') if mode == 'segwit' else lock.script
+            for extra in (-1, txm.MAX_MONEY + 1, txm.MAX_MONEY):
+                with self.subTest(mode=mode, extra=extra), tempfile.TemporaryDirectory() as tmp:
+                    vault = Path(tmp) / 'LOCK.json'
+                    original = json.dumps(app.MODES[mode].to_json(lock, 'regtest'))
+                    vault.write_text(original)
+                    fund = txm.Tx()
+                    fund.inputs.append(txm.Input('11' * 32, 0))
+                    fund.outputs = [(100_000, script), (extra, b'')]
+                    funding = Path(tmp) / 'FUND.hex'
+                    funding.write_text(fund.serialize().hex())
+                    args = SimpleNamespace(file=str(vault), funding=str(funding), outpoint=f'{fund.txid()}:0',
+                                           output=0, amount=100_000, fee=2_000, low_fee=False, python=True,
+                                           to=txm.segwit_address('regtest', 0, bytes(20)))
+                    with patch.object(cli, builder, side_effect=AssertionError('entered signing')) as build:
+                        with self.assertRaisesRegex(SystemExit, 'not signing: .*money range'):
+                            command(args)
+                        build.assert_not_called()
+                    self.assertEqual(vault.read_text(), original)
+                    self.assertFalse(vault.with_suffix('.spend.hex').exists())
+
+    def test_segwit_verifies_the_funding_bytes_checked_before_search(self):
+        lock = app.LOCKS['segwit'].level(64)
+        with tempfile.TemporaryDirectory() as tmp:
+            funding = Path(tmp) / 'FUND.hex'
+            fund = txm.Tx()
+            fund.inputs.append(txm.Input('11' * 32, 0))
+            fund.outputs = [(100_000, txm.script_of_address(txm.p2wsh_address('regtest', lock.script), 'regtest'))]
+            original = fund.serialize().hex()
+            funding.write_text(original)
+            spend = txm.Tx()
+            spend.inputs.append(txm.Input(fund.txid(), 0))
+            spend.inputs[0].witness = [lock.script]
+            spend.outputs = [(98_000, b'')]
+            def build(*args):
+                funding.write_text('changed during search')
+                return spend
+            args = SimpleNamespace(funding=str(funding), outpoint=f'{fund.txid()}:0', amount=100_000,
+                                   fee=2_000, to=txm.segwit_address('regtest', 0, bytes(20)),
+                                   low_fee=False, python=True)
+            with patch.object(cli, 'p2wsh_build_spend', side_effect=build), \
+                    patch.object(cli.model, 'run', return_value=(True, 'ok', 0)), \
+                    patch.object(cli.check, 'consensus', return_value=True) as consensus:
+                self.assertIs(cli._build_p2wsh_spend(args, app.MODES['segwit'].to_json(lock, 'regtest')), spend)
+            consensus.assert_called_once_with(spend.serialize().hex(), original, 0)
 
 
 class SpendTests(unittest.TestCase):
