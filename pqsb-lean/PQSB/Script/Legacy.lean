@@ -3238,4 +3238,324 @@ theorem legacy_spend_sound
 
 end Layer1
 
+/-! ## Layer 2: from the extracted certificate to the counted event
+
+The disclosure of the honest signature and the binding of the scalar commitments are hypotheses
+of this layer, stated for the initial stack and the certificate of one execution. They are not
+part of `CryptoSpec` and the interpreter does not know them. -/
+
+/-- The script code on which key `A` checks the scalar signature of slot `i`. -/
+def legCodeHA (params : LegacyParams) (w : List ByteArray) (c : LegacyCert params) :
+    Fin 4 → ByteArray :=
+  Fin.cases (legSingleCode (legCodeScr params) (legScalarSig params w 0))
+    fun j => legMultisigCode (legCodeV params) (legMultisigSigs params w c j)
+
+/-- The script code on which key `B` checks the scalar signature of slot `i`. -/
+def legCodeHB (params : LegacyParams) (w : List ByteArray) : Fin 4 → ByteArray :=
+  Fin.cases (legSingleCode (legCodeV params) (legScalarSig params w 0))
+    fun j => legSingleCode (legCodeY params j) (legScalarSig params w j.succ)
+
+/-- The script code on which key `B` checks the short signature of slot `i`. -/
+def legCodeTB (params : LegacyParams) (w : List ByteArray) (c : LegacyCert params) :
+    Fin 4 → ByteArray :=
+  Fin.cases (legSingleCode (legCodeScr params) (legShortSig params w 0))
+    fun j => legMultisigCode (legCodeV params) (legMultisigSigs params w c j)
+
+/-- The script code on which key `A` checks the short signature of slot `i`. -/
+def legCodeTA (params : LegacyParams) (w : List ByteArray) : Fin 4 → ByteArray :=
+  Fin.cases (legSingleCode (legCodeV params) (legShortSig params w 0))
+    fun j => legSingleCode (legCodeY params j) (legShortSig params w j.succ)
+
+section Layer2
+
+variable {q : ℕ} [Fact q.Prime] {E : Type*} [AddCommGroup E] [Module (ZMod q) E]
+
+/-- The four verification conditions of slot `i`, uniformly in `i`. -/
+theorem LegacyOrdinary.slot_ecv {ops : CryptoOps} {C : CurveData q E}
+    {dig : SigVersion → ByteArray → Fin 256 → ZMod q} {decodePt : ByteArray → Option E}
+    {params : LegacyParams} {w : List ByteArray} {c : LegacyCert params}
+    (h : LegacyOrdinary ops C dig decodePt params w c) (i : Fin 4) :
+    ∃ (A B : E) (rH sH : ℕ) (vH : Fin 256) (xT tT : ℕ) (vT : Fin 256),
+      parseStrictDER (legScalarSig params w i) = some (rH, sH, vH) ∧
+      0 < xT ∧ xT < q ∧ 0 < tT ∧ tT < q ∧
+      derLen xT + derLen tT + 7 ≤ params.D i ∧
+      ECV C.G C.xc A (dig .base (legCodeHA params w c i) vH) (rH : ZMod q) (sH : ZMod q) ∧
+      ECV C.G C.xc B (dig .base (legCodeHB params w i) vH) (rH : ZMod q) (sH : ZMod q) ∧
+      ECV C.G C.xc B (dig .base (legCodeTB params w c i) vT) (xT : ZMod q) (tT : ZMod q) ∧
+      ECV C.G C.xc A (dig .base (legCodeTA params w i) vT) (xT : ZMod q) (tT : ZMod q) := by
+  refine Fin.cases ?_ (fun j => ?_) i
+  · obtain ⟨A, B, rH, sH, vH, xT, tT, vT, -, -, hpH, -, -, -, -, -, hx0, hxq, ht0, htq, hlen,
+      e1, e2, e3, e4⟩ := h.slot0_ecv
+    exact ⟨A, B, rH, sH, vH, xT, tT, vT, hpH, hx0, hxq, ht0, htq, hlen, e1, e2, e3, e4⟩
+  · obtain ⟨A, B, rH, sH, vH, xT, tT, vT, -, -, hpH, -, -, -, -, -, hx0, hxq, ht0, htq, hlen,
+      e1, e2, e3, e4⟩ := h.slot_aux_ecv j
+    simp only [legCodeHA, legCodeHB, legCodeTB, legCodeTA, Fin.cases_succ]
+    exact ⟨A, B, rH, sH, vH, xT, tT, vT, hpH, hx0, hxq, ht0, htq, hlen, e1, e2, e3, e4⟩
+
+/-- **Section 7.2.2, "all selections are fixed", scalars.** The honest signature discloses one
+scalar entry `s i` of the list of every slot `i`. If every scalar entry of the certificate is a
+disclosed one, the certificate uses `s i` in slot `i`. The script enforces the two premises of
+`PQSB.scalar_selection_fixed`: no entry is used twice, and slot `i` selects from the lists of
+slots `0, …, i`. -/
+theorem legacy_scalar_selection_fixed {ops : CryptoOps} {C : CurveData q E}
+    {dig : SigVersion → ByteArray → Fin 256 → ZMod q} {decodePt : ByteArray → Option E}
+    {params : LegacyParams} {w : List ByteArray} {c : LegacyCert params}
+    (h : LegacyOrdinary ops C dig decodePt params w c)
+    (s : Fin 4 → ScalarEntry params) (hs : ∀ i, (s i).slot = i)
+    (hdisc : ∀ i, ∃ j, c.scalarSlot i = s j) : c.scalarSlot = s := by
+  refine PQSB.scalar_selection_fixed
+    (fun j => (Finset.univ.image c.scalarSlot ∪ Finset.univ.image s).filter (·.slot = j))
+    (fun i j hij => ?_) s c.scalarSlot (fun i => ?_) h.scalar_inj (fun i => ?_) hdisc
+  · refine Finset.disjoint_filter.mpr fun x _ h1 h2 => hij ?_
+    rw [← h1, ← h2]
+  · exact Finset.mem_filter.mpr ⟨Finset.mem_union_right _
+      (Finset.mem_image_of_mem _ (Finset.mem_univ _)), hs i⟩
+  · exact ⟨(c.scalarSlot i).slot, h.scalar_elig i, Finset.mem_filter.mpr ⟨Finset.mem_union_left _
+      (Finset.mem_image_of_mem _ (Finset.mem_univ _)), rfl⟩⟩
+
+/-- **Section 7.2.2, "all selections are fixed", auxiliary subsets.** The honest signature
+discloses the auxiliary subsets `X0 j`, of the sizes `t j` that the script requires. If every
+auxiliary entry of slot `j` of the certificate is disclosed for a slot up to `j`, the
+certificate selects the disclosed subsets. The script enforces the premises of
+`PQSB.aux_selection_fixed`: slot `j` selects `t j` distinct entries, and the selections of the
+slots are pairwise disjoint. -/
+theorem legacy_aux_selection_fixed {ops : CryptoOps} {C : CurveData q E}
+    {dig : SigVersion → ByteArray → Fin 256 → ZMod q} {decodePt : ByteArray → Option E}
+    {params : LegacyParams} {w : List ByteArray} {c : LegacyCert params}
+    (h : LegacyOrdinary ops C dig decodePt params w c)
+    (X0 : Fin 3 → Finset (Fin params.K)) (hcard : ∀ j, (X0 j).card = params.t j)
+    (havail : ∀ j, ∀ e ∈ c.auxChoice j, ∃ j', j' ≤ j ∧ e ∈ X0 j') : c.auxChoice = X0 :=
+  PQSB.aux_selection_fixed X0 c.auxChoice
+    (fun j => by
+      rw [LegacyCert.auxChoice, Finset.card_image_of_injective _ (h.aux_inj j), Finset.card_univ,
+        Fintype.card_fin, hcard])
+    h.aux_disj havail
+
+/-- **The outcome of `legacy_impl_sound` when no auxiliary commitment is opened under SHA-1.**
+If no item of the initial stack is a SHA-1 preimage of an auxiliary commitment, the extractor
+returns a certificate that satisfies the ordinary relation. -/
+theorem legacy_impl_sound_ordinary (ops : CryptoOps) (C : CurveData q E)
+    (dig : SigVersion → ByteArray → Fin 256 → ZMod q) (decodePt : ByteArray → Option E)
+    (hspec : CryptoSpec ops C dig decodePt)
+    (params : LegacyParams) (hsetup : LegacySetupOK params) (initStack : List ByteArray)
+    (hinit : initStack.length ≤ MAX_STACK ∧ ∀ b ∈ initStack, b.size ≤ MAX_PUSH)
+    (hacc : evalLegacyScript ops (legacyFourScript params) initStack = true)
+    (hno : ∀ pre ∈ initStack, ∀ e, ops.sha1 pre ≠ params.auxCom e) :
+    ∃ c, extractLegacy params initStack = some (Sum.inl c) ∧
+      LegacyOrdinary ops C dig decodePt params initStack c := by
+  obtain ⟨res, hres, hprop⟩ :=
+    legacy_impl_sound ops C dig decodePt hspec params hsetup initStack hinit hacc
+  match res, hres, hprop with
+  | .inl c, hres, h => exact ⟨c, hres, h⟩
+  | .inr (e, pre), _, h => exact absurd h.2 (hno pre h.1 e)
+
+/-- **The digests of one execution.** For every slot `i`, the digests with hash-type byte `1`
+of the two codes checked under `A` and `B` for the scalar signature, and of the two codes
+checked for the short signature, are the canonical pair `z i`: `(z i).2` for the earlier code,
+`(z i).1` for the later one. The digests of the short signature's codes with the other bytes
+are the tables `y1 i` and `y0 i`. -/
+def LegacyDigests (dig : SigVersion → ByteArray → Fin 256 → ZMod q) (params : LegacyParams)
+    (w : List ByteArray) (c : LegacyCert params) (y0 y1 : Fin 4 → Fin 256 → ZMod q)
+    (z : Fin 4 → ZMod q × ZMod q) : Prop :=
+  ∀ i : Fin 4,
+    dig .base (legCodeHA params w c i) 1 = (z i).2 ∧
+    dig .base (legCodeHB params w i) 1 = (z i).1 ∧
+    dig .base (legCodeTB params w c i) 1 = (z i).2 ∧
+    dig .base (legCodeTA params w i) 1 = (z i).1 ∧
+    (∀ v : Fin 256, v ≠ 1 → dig .base (legCodeTB params w c i) v = y1 i v) ∧
+    (∀ v : Fin 256, v ≠ 1 → dig .base (legCodeTA params w i) v = y0 i v)
+
+/-- **The binding hypothesis for one execution.** The scalar signature shown in slot `i` is the
+authentic opening of its scalar entry: the signature `(r, sTable (c.scalarSlot i))` with
+hash-type byte `1`. -/
+def LegacyOpeningBound (C : CurveData q E) (params : LegacyParams)
+    (sTable : ScalarEntry params → ZMod q) (w : List ByteArray) (c : LegacyCert params) : Prop :=
+  ∀ i : Fin 4, ∃ r s, parseStrictDER (legScalarSig params w i) = some (r, s, 1) ∧
+    (r : ZMod q) = C.r ∧ (s : ZMod q) = sTable (c.scalarSlot i)
+
+/-- **An ordinary certificate with bound openings satisfies the relaxed predicate in every
+slot.** This connects the certificate to `PQSB.RelaxedAccepts`, the object of the counting
+bounds. -/
+theorem legacy_accept_relaxed (ops : CryptoOps) (C : CurveData q E)
+    (dig : SigVersion → ByteArray → Fin 256 → ZMod q) (decodePt : ByteArray → Option E)
+    (params : LegacyParams) (sTable : ScalarEntry params → ZMod q)
+    (y0 y1 : Fin 4 → Fin 256 → ZMod q) (z : Fin 4 → ZMod q × ZMod q)
+    (w : List ByteArray) (c : LegacyCert params)
+    (hord : LegacyOrdinary ops C dig decodePt params w c)
+    (hdig : LegacyDigests dig params w c y0 y1 z)
+    (hbind : LegacyOpeningBound C params sTable w c) :
+    ∀ i : Fin 4, PQSB.RelaxedAccepts C (params.D i) (sTable (c.scalarSlot i)) (y0 i) (y1 i)
+      (z i).1 (z i).2 := by
+  intro i
+  obtain ⟨A, B, rH, sH, vH, xT, tT, vT, hpH, hx0, hxq, ht0, htq, hlen, e1, e2, e3, e4⟩ :=
+    hord.slot_ecv i
+  obtain ⟨r, s, hp', hr, hs⟩ := hbind i
+  obtain ⟨hHA, hHB, hTB, hTA, hy1, hy0⟩ := hdig i
+  rw [hpH] at hp'
+  obtain ⟨rfl, rfl, rfl⟩ : rH = r ∧ sH = s ∧ vH = 1 := by simpa using hp'
+  rw [hHA, hr, hs] at e1
+  rw [hHB, hr, hs] at e2
+  refine ⟨A, B, xT, tT, vT, hx0, hxq, ht0, htq, hlen, e1, e2, ?_, ?_⟩
+  · by_cases hv : vT = 1
+    · rw [PQSB.dig, ite_eq_left hv, ← hTB, ← hv]
+      exact e3
+    · rw [PQSB.dig, ite_eq_right hv, ← hy1 vT hv]
+      exact e3
+  · by_cases hv : vT = 1
+    · rw [PQSB.dig, ite_eq_left hv, ← hTA, ← hv]
+      exact e4
+    · rw [PQSB.dig, ite_eq_right hv, ← hy0 vT hv]
+      exact e4
+
+/-- **The challenge `ch` is hit by an ordinary certificate with bound, disclosed openings.**
+The challenge of a label consists of the canonical digest pairs `ch.1` of the four slots and
+further oracle outputs `ch.2`, which determine the digests of the other hash types. Some
+primitives whose digests of the script codes are given by `ch`, some initial stack and some
+certificate satisfy the ordinary relation, every scalar entry of the certificate is one of the
+disclosed entries `s`, and the openings are bound. The disclosure `s`, the table of secrets
+`sTable` and the tables `y0`, `y1` are fixed outside; only `ch` varies. -/
+def LegacyBoundRun (C : CurveData q E) (params : LegacyParams) (s : Fin 4 → ScalarEntry params)
+    (sTable : ScalarEntry params → ZMod q) {W : Type*}
+    (y0 y1 : W → Fin 4 → Fin 256 → ZMod q) (ch : (Fin 4 → ZMod q × ZMod q) × W) : Prop :=
+  ∃ (ops : CryptoOps) (dig : SigVersion → ByteArray → Fin 256 → ZMod q)
+    (decodePt : ByteArray → Option E) (w : List ByteArray) (c : LegacyCert params),
+    LegacyOrdinary ops C dig decodePt params w c ∧
+    LegacyDigests dig params w c (y0 ch.2) (y1 ch.2) ch.1 ∧
+    (∀ i, ∃ j, c.scalarSlot i = s j) ∧
+    LegacyOpeningBound C params sTable w c
+
+/-- The same event stated on the interpreter: the script accepts an initial stack within the
+consensus limits, no item of which is a SHA-1 preimage of an auxiliary commitment, and the
+certificate that the extractor returns has disclosed, bound openings and the digests `ch`. -/
+def LegacyBindingRun (C : CurveData q E) (params : LegacyParams) (s : Fin 4 → ScalarEntry params)
+    (sTable : ScalarEntry params → ZMod q) {W : Type*}
+    (y0 y1 : W → Fin 4 → Fin 256 → ZMod q) (ch : (Fin 4 → ZMod q × ZMod q) × W) : Prop :=
+  ∃ (ops : CryptoOps) (dig : SigVersion → ByteArray → Fin 256 → ZMod q)
+    (decodePt : ByteArray → Option E) (w : List ByteArray),
+    CryptoSpec ops C dig decodePt ∧
+    (w.length ≤ MAX_STACK ∧ ∀ b ∈ w, b.size ≤ MAX_PUSH) ∧
+    evalLegacyScript ops (legacyFourScript params) w = true ∧
+    (∀ pre ∈ w, ∀ e, ops.sha1 pre ≠ params.auxCom e) ∧
+    ∀ c : LegacyCert params, extractLegacy params w = some (Sum.inl c) →
+      LegacyDigests dig params w c (y0 ch.2) (y1 ch.2) ch.1 ∧
+      (∀ i, ∃ j, c.scalarSlot i = s j) ∧
+      LegacyOpeningBound C params sTable w c
+
+/-- An accepted initial stack whose extracted certificate is bound has an ordinary bound
+certificate: the interpreter accepts, so `legacy_impl_sound` produces one. -/
+theorem LegacyBindingRun.boundRun {C : CurveData q E} {params : LegacyParams}
+    (hsetup : LegacySetupOK params) {s : Fin 4 → ScalarEntry params}
+    {sTable : ScalarEntry params → ZMod q} {W : Type*} {y0 y1 : W → Fin 4 → Fin 256 → ZMod q}
+    {ch : (Fin 4 → ZMod q × ZMod q) × W}
+    (hrun : LegacyBindingRun C params s sTable y0 y1 ch) :
+    LegacyBoundRun C params s sTable y0 y1 ch := by
+  obtain ⟨ops, dig, decodePt, w, hspec, hinit, hacc, hno, hall⟩ := hrun
+  obtain ⟨c, hext, hord⟩ :=
+    legacy_impl_sound_ordinary ops C dig decodePt hspec params hsetup w hinit hacc hno
+  obtain ⟨hdig, hdisc, hbind⟩ := hall c hext
+  exact ⟨ops, dig, decodePt, w, c, hord, hdig, hdisc, hbind⟩
+
+open scoped Classical in
+/-- **The accepted challenges lie in the counted event.** With the disclosed entries `s` (one of
+the list of every slot), the secrets `sTable` and the tables `y0`, `y1` fixed, the challenges
+that are hit by an ordinary certificate with bound, disclosed openings form a subset of
+`PQSB.legacyAccept`, the event of `PQSB.legacy_search_bound`, for the disclosed secrets. The
+selection of the certificate is the disclosed one by `legacy_scalar_selection_fixed`, so there
+is no assignment factor. -/
+theorem legacy_accept_event_subset (C : CurveData q E) (params : LegacyParams)
+    (s : Fin 4 → ScalarEntry params) (hs : ∀ i, (s i).slot = i)
+    (sTable : ScalarEntry params → ZMod q) {W : Type*} [Fintype W]
+    (y0 y1 : W → Fin 4 → Fin 256 → ZMod q) :
+    (Finset.univ.filter fun ch : (Fin 4 → ZMod q × ZMod q) × W =>
+        LegacyBoundRun C params s sTable y0 y1 ch) ⊆
+      PQSB.legacyAccept C params.D (fun i => sTable (s i)) y0 y1 := by
+  intro ch hch
+  rw [Finset.mem_filter] at hch
+  obtain ⟨-, ops, dig, decodePt, w, c, hord, hdig, hdisc, hbind⟩ := hch
+  have hsel := legacy_scalar_selection_fixed hord s hs hdisc
+  rw [PQSB.legacyAccept, Finset.mem_filter]
+  refine ⟨Finset.mem_univ _, fun i => ?_⟩
+  have h := legacy_accept_relaxed ops C dig decodePt params sTable (y0 ch.2) (y1 ch.2) ch.1 w c
+    hord hdig hbind i
+  rwa [hsel] at h
+
+open scoped Classical in
+/-- The event stated on the interpreter is a subset of the same counted event. Here the
+acceptance by the interpreter is used: it supplies the certificate. -/
+theorem legacy_accept_event_subset_of_binding (C : CurveData q E) (params : LegacyParams)
+    (hsetup : LegacySetupOK params) (s : Fin 4 → ScalarEntry params) (hs : ∀ i, (s i).slot = i)
+    (sTable : ScalarEntry params → ZMod q) {W : Type*} [Fintype W]
+    (y0 y1 : W → Fin 4 → Fin 256 → ZMod q) :
+    (Finset.univ.filter fun ch : (Fin 4 → ZMod q × ZMod q) × W =>
+        LegacyBindingRun C params s sTable y0 y1 ch) ⊆
+      PQSB.legacyAccept C params.D (fun i => sTable (s i)) y0 y1 := by
+  refine Finset.Subset.trans ?_ (legacy_accept_event_subset C params s hs sTable y0 y1)
+  intro ch hch
+  rw [Finset.mem_filter] at hch ⊢
+  exact ⟨hch.1, hch.2.boundRun hsetup⟩
+
+/-- A strategy that hits a family of sets hits every larger family. -/
+theorem strategy_hits_mono {X Y : Type*} {T T' : X → Finset Y} (hT : ∀ x, T x ⊆ T' x)
+    (H : X → Y) : ∀ strat : PQSB.Strategy X Y, strat.hits T H → strat.hits T' H
+  | .done x, h => hT x h
+  | .query x next, h => h.imp (fun h1 => hT x h1) (strategy_hits_mono hT H (next (H x)))
+
+open scoped Classical in
+/-- **The search term `(Q + 1) ∏_i (p_{D_i} + Δ_{D_i})` for accepted spends** (Section 7.2.2).
+The random oracle assigns to every message-nonce label an independent uniform challenge. An
+adaptive adversary makes at most `Q` label queries and outputs a label. The probability that
+the challenge of a queried label or of the output label is hit by an ordinary certificate with
+bound, disclosed openings is at most `(Q + 1) ∏_i (p_{D_i} + Δ_{D_i})`. This is
+`PQSB.legacy_search_bound` applied to the event of `legacy_accept_event_subset`. -/
+theorem legacy_accept_search_bound (C : CurveData q E) (hq : q ≠ 2)
+    (hfr : ∀ U : E, U ≠ 0 → C.xc U = C.r → U = C.R ∨ U = -C.R)
+    (hneg : C.c ≤ (-C.r).val) (params : LegacyParams)
+    (s : Fin 4 → ScalarEntry params) (hs : ∀ i, (s i).slot = i)
+    (sTable : ScalarEntry params → ZMod q)
+    {X W : Type*} [Fintype X] [DecidableEq X] [Fintype W] [DecidableEq W] [Nonempty W]
+    (y0 y1 : W → Fin 4 → Fin 256 → ZMod q)
+    (strat : PQSB.Strategy X ((Fin 4 → ZMod q × ZMod q) × W)) (Q : ℕ) (hQ : strat.depth ≤ Q) :
+    ((Finset.univ.filter fun H : X → (Fin 4 → ZMod q × ZMod q) × W =>
+        PQSB.Strategy.hits
+          (fun _ => Finset.univ.filter fun ch => LegacyBoundRun C params s sTable y0 y1 ch)
+          H strat).card : ℚ)
+        / Fintype.card (X → (Fin 4 → ZMod q × ZMod q) × W)
+      ≤ (Q + 1) * ∏ i, (pD C (params.D i) + DeltaD C (params.D i)) :=
+  le_trans
+    (div_le_div_of_nonneg_right
+      (Nat.cast_le.mpr (Finset.card_le_card fun H hH => by
+        rw [Finset.mem_filter] at hH ⊢
+        exact ⟨hH.1, strategy_hits_mono
+          (fun _ => legacy_accept_event_subset C params s hs sTable y0 y1) H strat hH.2⟩))
+      (by positivity))
+    (PQSB.legacy_search_bound C hq hfr hneg params.D (fun i => sTable (s i)) y0 y1 strat Q hQ)
+
+open scoped Classical in
+/-- The same bound for the event stated on the interpreter. -/
+theorem legacy_accept_search_bound_of_binding (C : CurveData q E) (hq : q ≠ 2)
+    (hfr : ∀ U : E, U ≠ 0 → C.xc U = C.r → U = C.R ∨ U = -C.R)
+    (hneg : C.c ≤ (-C.r).val) (params : LegacyParams) (hsetup : LegacySetupOK params)
+    (s : Fin 4 → ScalarEntry params) (hs : ∀ i, (s i).slot = i)
+    (sTable : ScalarEntry params → ZMod q)
+    {X W : Type*} [Fintype X] [DecidableEq X] [Fintype W] [DecidableEq W] [Nonempty W]
+    (y0 y1 : W → Fin 4 → Fin 256 → ZMod q)
+    (strat : PQSB.Strategy X ((Fin 4 → ZMod q × ZMod q) × W)) (Q : ℕ) (hQ : strat.depth ≤ Q) :
+    ((Finset.univ.filter fun H : X → (Fin 4 → ZMod q × ZMod q) × W =>
+        PQSB.Strategy.hits
+          (fun _ => Finset.univ.filter fun ch => LegacyBindingRun C params s sTable y0 y1 ch)
+          H strat).card : ℚ)
+        / Fintype.card (X → (Fin 4 → ZMod q × ZMod q) × W)
+      ≤ (Q + 1) * ∏ i, (pD C (params.D i) + DeltaD C (params.D i)) :=
+  le_trans
+    (div_le_div_of_nonneg_right
+      (Nat.cast_le.mpr (Finset.card_le_card fun H hH => by
+        rw [Finset.mem_filter] at hH ⊢
+        exact ⟨hH.1, strategy_hits_mono
+          (fun _ => legacy_accept_event_subset_of_binding C params hsetup s hs sTable y0 y1)
+          H strat hH.2⟩))
+      (by positivity))
+    (PQSB.legacy_search_bound C hq hfr hneg params.D (fun i => sTable (s i)) y0 y1 strat Q hQ)
+
+end Layer2
+
 end PQSB.Script
