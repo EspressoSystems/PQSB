@@ -173,6 +173,8 @@ def whole_lock():
     test('refused: a pin met with the tag of another entry', both(lock.script, tx, w, False))
     i = at[-1] + 5; w = list(wit); w[i] = encode_num((int.from_bytes(w[i], 'little') if w[i] else 0) + 1)
     test('refused: the index of a pinned position moved by one', both(lock.script, tx, w, False))
+    i = len(wit) - 2; w = list(wit); w[i] = wit[i] + bytes(5 - len(wit[i]))        # the first position's index
+    test('refused: an index padded to five bytes (a script number has at most four)', both(lock.script, tx, w, False))
 
 
 def mainnet_spend():

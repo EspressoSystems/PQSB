@@ -19,6 +19,12 @@ class Fail(Exception):
     pass
 
 
+def number(b):
+    """An operand read as a number, as Bitcoin Core reads it (CScriptNum): at most four bytes."""
+    if len(b) > 4: raise Fail('a number of more than 4 bytes')
+    return decode_num(b)
+
+
 def run(script, stack, tx, index, amount=None, legacy=True):
     """Runs `script` on `stack` (a list, bottom first) for input `index` of tx. Returns (accepted, reason, peak)."""
     stack = list(stack)
@@ -77,7 +83,7 @@ def run(script, stack, tx, index, amount=None, legacy=True):
                 if len(stack) < 2: raise Fail('the stack ran out')
                 stack[-1], stack[-2] = stack[-2], stack[-1]
             elif o in (OP_PICK, OP_ROLL):
-                n = decode_num(pop())
+                n = number(pop())
                 if not 0 <= n < len(stack): raise Fail(f'{"OP_PICK" if o == OP_PICK else "OP_ROLL"} of {n} at byte {here}')
                 stack.append(stack[-1 - n] if o == OP_PICK else stack.pop(-1 - n))
             elif o == OP_SIZE:
@@ -85,8 +91,8 @@ def run(script, stack, tx, index, amount=None, legacy=True):
                 stack.append(encode_num(len(stack[-1])))
             elif o == OP_EQUALVERIFY:
                 if pop() != pop(): raise Fail(f'OP_EQUALVERIFY at byte {here}')
-            elif o == OP_ADD: stack.append(encode_num(decode_num(pop()) + decode_num(pop())))
-            elif o == OP_MIN: stack.append(encode_num(min(decode_num(pop()), decode_num(pop()))))
+            elif o == OP_ADD: stack.append(encode_num(number(pop()) + number(pop())))
+            elif o == OP_MIN: stack.append(encode_num(min(number(pop()), number(pop()))))
             elif o == OP_HASH160: stack.append(hash160(pop()))
             elif o == OP_RIPEMD160: stack.append(hashlib.new('ripemd160', pop()).digest())
             elif o == OP_SHA1: stack.append(hashlib.sha1(pop()).digest())
@@ -102,12 +108,12 @@ def run(script, stack, tx, index, amount=None, legacy=True):
                     if not ok: raise Fail(f'OP_CHECKSIGVERIFY at byte {here}')
                 else: stack.append(b'\x01' if ok else b'')
             elif o == OP_CHECKMULTISIGVERIFY:
-                nk = decode_num(pop())
+                nk = number(pop())
                 if not 0 <= nk <= 20: raise Fail('OP_CHECKMULTISIG with a number of keys below 0 or above 20')
                 ops += nk
                 if ops > MAX_OPS: raise Fail('over 201 operations')
                 keys = [pop() for _ in range(nk)]
-                ns = decode_num(pop())
+                ns = number(pop())
                 if not 0 <= ns <= nk: raise Fail('OP_CHECKMULTISIG with a number of signatures below 0 or above the keys')
                 sigs = [pop() for _ in range(ns)]
                 if pop() != b'': raise Fail('the dummy item of OP_CHECKMULTISIG is not empty')
