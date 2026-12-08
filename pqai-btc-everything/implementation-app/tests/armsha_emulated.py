@@ -173,8 +173,8 @@ def same_hits(a, b, name_b):
     job = solver.job(lock, tx, 50_000, count=count)
     lock4 = legacy_four.Lock.level(124, (59,) * 4)
     pre = legacy._Pre(('d4' * 32, 1), [(66_000, b'\x00\x14' + bytes(range(20)))])
-    lt, seq0, nseq, nrank = 600_000_321, 70_000, 1 << 16, 1 << 14
-    tl = pre.tail(seq0 + 3, lt)
+    seq, lt0, nlt, nrank = 70_000, 600_000_321, 1 << 16, 1 << 14
+    tl = pre.tail(seq, lt0 + 3)
     taken, comps = set(), []
     for i in (1, 2, 3):
         comps.append(f4.Component(lock4, i, pre, tl, taken)); taken |= set(comps[-1].entry[-lock4.t[i - 1]:])
@@ -184,8 +184,8 @@ def same_hits(a, b, name_b):
                for x in (a, b)]
         test(f'mode 4, --lanes {lanes}: the same {len(got[0]):,} hits over {count:,} locktimes', got[0] == got[1] and len(got[0]) > 0,
              f'{len(got[1]):,} from the other')
-        got = [sorted(f4.run_nonce(lock4, pre, lt, seq0, nseq, x, 1 << 30, ex, cpu_batch=f4.SMALL_BATCH)[0]) for x in (a, b)]
-        test(f'mode 7, --lanes {lanes}: the same {len(got[0]):,} hits over {nseq:,} sequence numbers', got[0] == got[1] and len(got[0]) > 0,
+        got = [sorted(f4.run_nonce(lock4, pre, seq, lt0, nlt, x, 1 << 30, ex, cpu_batch=f4.SMALL_BATCH)[0]) for x in (a, b)]
+        test(f'mode 7, --lanes {lanes}: the same {len(got[0]):,} hits over {nlt:,} locktimes', got[0] == got[1] and len(got[0]) > 0,
              f'{len(got[1]):,} from the other')
         for comp in comps:
             r0 = comp.subsets // 3

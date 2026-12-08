@@ -1,8 +1,8 @@
 """The legacy lock with four components (legacy_four.py) on the solver in solver/ (GPU, or the CPU build of the same
 code): modes 7 and 8.
 
-Mode 7, component 0. A job is one transaction at one locktime and a range of sequence numbers. z1 is the digest of
-the whole script, z0 the digest after the first separator; both take the sequence number, and each preimage is cut so
+Mode 7, component 0. A job is one transaction at one sequence number and a range of locktimes. z1 is the digest of
+the whole script, z0 the digest after the first separator; both take the locktime, and each preimage is cut so
 that the solver hashes only its end, as mode 5 does.
 
 Mode 8, component 1, 2 or 3, at one transaction. z0 is the digest after the component's own separator. z1 hashes the
@@ -18,7 +18,7 @@ import struct
 import time
 
 from . import legacy, predicate as pr
-from .legacy import N, PUSH, SEQ_END, _digest_at, _done, _sha, _words
+from .legacy import LOCKTIME_COUNT, LOCKTIME_START, N, PUSH, SEQ_END, _digest_at, _done, _sha, _words
 from .script import push, strip_separators
 from .solver import MAGIC, _compress, _limbs, _run, build_name, cpu_has_sha, default_solver, is_cpu, launch_tries
 from .tx import varint
@@ -134,12 +134,14 @@ class Component:
 
 
 # ---------------------------------------------------------------- jobs
-def nonce_job(lock, pre, locktime, start, count):
-    """Mode 7: sequence numbers start .. start + count - 1 at this locktime."""
+def nonce_job(lock, pre, seq, start, count):
+    """Mode 7: locktimes start .. start + count - 1 at this sequence number."""
     codeX, codeY = _codes(lock)
-    rest = struct.pack('<I', 0) + pre.outs + struct.pack('<II', locktime, 1)
+    mid = struct.pack('<I', seq) + pre.outs
+    rest = struct.pack('<II', 0, 1)
     out = MAGIC + struct.pack('<IIQ', MODE_NONCE, start, count) + _bounds(lock.D[0]) + _keys(lock, 0)
-    return out + _digest_at(pre.head + varint(len(codeX)) + codeX, rest) + _digest_at(pre.head + varint(len(codeY)) + codeY, rest)
+    return (out + _digest_at(pre.head + varint(len(codeX)) + codeX + mid, rest)
+            + _digest_at(pre.head + varint(len(codeY)) + codeY + mid, rest))
 
 
 def _post(comp):
@@ -218,10 +220,10 @@ def _fields(lines):
     return [dict(w.split('=') for w in line[1:]) for line in lines if line and line[0] == 'HIT']
 
 
-def run_nonce(lock, pre, locktime, start, count, solver, max_hits=1, extra=(), cpu_batch=CPU_BATCH, batch=GPU_BATCH):
-    """[(sequence, j, e)] reported by the solver, and (tries, seconds). `batch`: the tries of a launch on a GPU;
+def run_nonce(lock, pre, seq, start, count, solver, max_hits=1, extra=(), cpu_batch=CPU_BATCH, batch=GPU_BATCH):
+    """[(locktime, j, e)] reported by the solver, and (tries, seconds). `batch`: the tries of a launch on a GPU;
     `cpu_batch`: of a CPU build."""
-    lines = _run(solver, [nonce_job(lock, pre, locktime, start, count)], _args(solver, max_hits, batch) + list(extra), cpu_batch)
+    lines = _run(solver, [nonce_job(lock, pre, seq, start, count)], _args(solver, max_hits, batch) + list(extra), cpu_batch)
     return [(int(d['b']), int(d['j']), int(d['e'])) for d in _fields(lines)], _done(lines)
 
 
@@ -273,7 +275,7 @@ def nonce_batch(lock):
     return max(1, min(256, math.ceil(1 / math.prod(th)), int(2e10 * lock.chances()[0])))
 
 
-def search(lock, outpoint, outputs, solver=None, log=print, locktime=500_000_000, batch=None):
+def search(lock, outpoint, outputs, solver=None, log=print, locktime=LOCKTIME_START, batch=None):
     """The search of legacy_four.search on the solver: nonces for component 0, then a subset for each of components 1,
     2 and 3 in turn, each among the entries the earlier ones left; when a component runs out of subsets at a nonce,
     the next nonce. Component 0 finds `batch` nonces in one run (nonce_batch), and component 1 runs over them in one
@@ -286,18 +288,18 @@ def search(lock, outpoint, outputs, solver=None, log=print, locktime=500_000_000
     pre = legacy._Pre(outpoint, outputs)
     fig = dict(nonce_tries=0, subset_tries=[0, 0, 0], nonces=0, seconds=0.0, solver_seconds=[0.0, 0.0, 0.0, 0.0],
                solver=solver, batch=batch, runs=0)
-    t0 = time.time(); seq0 = 0; pending = []
+    t0 = time.time(); seq = 0; lt0 = locktime; lt_end = locktime + LOCKTIME_COUNT; pending = []
     b0 = _launch(solver, batch / lock.chances()[0])          # `batch` nonces are expected after batch / p_0 tries
     while True:
         while not pending:                                   # nonces that pass component 0, checked in Python
-            hits, (n, sec) = run_nonce(lock, pre, locktime, seq0, SEQ_END - seq0, solver, batch, cpu_batch=b0, batch=b0)
+            hits, (n, sec) = run_nonce(lock, pre, seq, lt0, lt_end - lt0, solver, batch, cpu_batch=b0, batch=b0)
             fig['solver_seconds'][0] += sec; fig['runs'] += 1
-            fig['nonce_tries'] += (hits[-1][0] + 1 if hits else SEQ_END) - seq0
-            for sq, j, e in hits:
-                if nonce_hit(lock, pre, sq, locktime) == (j, e): pending.append((sq, locktime, j))
-                elif log: log(f'  a report at sequence {sq} that does not pass in Python: skipped')
-            seq0 = hits[-1][0] + 1 if hits else SEQ_END
-            if seq0 >= SEQ_END: seq0, locktime = 0, locktime + 1
+            fig['nonce_tries'] += (hits[-1][0] + 1 if hits else lt_end) - lt0
+            for lt, j, e in hits:
+                if nonce_hit(lock, pre, seq, lt) == (j, e): pending.append((seq, lt, j))
+                elif log: log(f'  a report at locktime {lt} that does not pass in Python: skipped')
+            lt0 = hits[-1][0] + 1 if hits else lt_end
+            if lt0 >= lt_end: lt0, seq = locktime, seq + 1
         comps = [Component(lock, 1, pre, pre.tail(sq, lt)) for sq, lt, _ in pending]
         got = _first_subset(comps, solver, fig, log); fig['runs'] += 1
         if got is None:
@@ -340,13 +342,17 @@ def rates(lock, solver, tries=None, seconds=None):
             if not share or got[1] >= share / 2 or n >= most: return got
             n = min(most, int(n * min(64, max(2, share / max(got[1], 1e-3)))))
 
+    def nonce(n):
+        reps = min(-(-n // LOCKTIME_COUNT), 200)                      # the solver takes up to 256 job files
+        jobs = [nonce_job(lock, pre, k, LOCKTIME_START, min(n, LOCKTIME_COUNT)) for k in range(reps)]
+        return _done(_run(solver, jobs, _args(solver, 1 << 30) + ['--limit', min(n, reps * LOCKTIME_COUNT)], CPU_BATCH))
+
     def subset(comp, n):
         reps = min(-(-n // comp.subsets), 200)                        # the solver takes up to 256 job files
         return _done(_run(solver, [subset_job(comp, 0, comp.subsets)] * reps,
                           _args(solver, 1 << 30) + ['--limit', min(n, reps * comp.subsets)], CPU_BATCH))
     out = {}
-    out['nonce'] = timed(lambda n: run_nonce(lock, pre, 500_000_000, 0, SEQ_END, solver, 1 << 30, ['--limit', n])[1],
-                         tries['nonce'], 1 << 38)
+    out['nonce'] = timed(nonce, tries['nonce'], 200 * LOCKTIME_COUNT)
     for i in (1, 2, 3):
         comp = Component(lock, i, pre, tl, set(range(1, 1 + sum(lock.t[:i - 1]))))
         out[f'subset {i}'] = timed(lambda n: subset(comp, n), tries['subset'], 200 * comp.subsets)

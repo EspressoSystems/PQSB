@@ -75,16 +75,16 @@ spend of the lock with pins **[measured: 20 spends at level 72 with `search_shan
 each start of `search_metal` without Xcode compiles its kernels. No two jobs share a try, and nothing is ever said
 to be exhausted.
 
-**Legacy PQSB, the nonce, mode 7.** A job is a range of sequence numbers at one locktime. Each solver has its own
-locktimes, the GPU build the start (500,000,000) and every second one after it, the CPU build those between, and its
-own sequence cursor. The two report nonces until they have the batch between them. A run that ends by itself moves its
-cursor as the single search does. A run that is stopped moves its solver to its next locktime.
+**Legacy PQSB, the nonce, mode 7.** A job is a range of 2^29 locktimes at one sequence number. Each solver has its own
+sequence numbers, the GPU build 0, 2, 4, ..., the CPU build 1, 3, 5, ..., and its own locktime cursor. The two report
+nonces until they have the batch between them. A run that ends by itself moves its cursor as the single search does. A
+run that is stopped moves its solver to its next sequence number.
 
-Why locktimes and not two halves of one locktime's sequence numbers: a stopped solver prints nothing of where it was,
-so a cursor inside a shared range could only be guessed, and a guess either searches tries twice or passes some over.
-With a stream each, the two can never meet, each cursor is exact, and what is given up at a stop is the rest of one
-locktime, of which there are as many as anyone needs: a nonce at one locktime is as good as at another. The cost is
-that the spend's locktime may be the start plus one or more where the single search would still be at the start.
+Why sequence numbers and not two halves of one sequence number's locktimes: a stopped solver prints nothing of where it
+was, so a cursor inside a shared range could only be guessed, and a guess either searches tries twice or passes some
+over. With a stream each, the two can never meet, each cursor is exact, and what is given up at a stop is the rest of
+one sequence number, of which there are as many as anyone needs: a nonce at one sequence number is as good as at
+another. The cost is that the spend's sequence number may be 1 or more where the single search would still be at 0.
 
 **Legacy PQSB, the subsets, mode 8.** A job is a range of ranks of one component at one nonce. Every range is cut in
 two: the GPU build takes the first 1 - `cpu_share` of its ranks, the CPU build the rest. Each solver gets all of its

@@ -369,9 +369,9 @@ def legacy_real(gpu, cpu, what):
         test(f'level 124 sizes at D = 57, the CPU build on {share} of the ranks: the model accepts the scriptSig', good,
              f'{why}; {fig["nonce_tries"]:,} nonce and {sum(fig["subset_tries"]):,} subset tries counted, {len(fig["stopped"])} run(s) stopped')
         bad = parts_fit(trace, spy)
-        lts = {s: {e['locktime'] for e in trace if e['stage'] == 'nonce' and e['solver'] == s} for s in fig['starts']}
-        test(f'share {share}: each job\'s ranks cut in two disjoint parts that cover it, and each solver at locktimes of its own',
-             not bad and not set.intersection(*lts.values()) and all(lts.values()), '; '.join(bad[:2]) or str(lts))
+        seqs = {s: {e['sequence'] for e in trace if e['stage'] == 'nonce' and e['solver'] == s} for s in fig['starts']}
+        test(f'share {share}: each job\'s ranks cut in two disjoint parts that cover it, and each solver at sequence numbers of its own',
+             not bad and not set.intersection(*seqs.values()) and all(seqs.values()), '; '.join(bad[:2]) or str(seqs))
         cut = [e['parts'][0] for e in trace if e['stage'] == 'subset']
         test(f'share {share}: the GPU build takes the first {1 - share:.1f} of the ranks',
              all(abs((z - a) / lock.figures()['subsets'][i // 2] - (share if i % 2 else 1 - share)) < 1e-6 for i, (_, a, z) in enumerate(cut[:6])),
@@ -408,27 +408,27 @@ def scripted():
     lock = small_lock(6)
     op = funding(lock)
     pre = legacy._Pre(op, OUTPUTS)
-    lt, share, made = 500_000_000, 0.5, {}
+    lt0, seq, share, made = 500_000_000, 0, 0.5, {}
 
-    def comp(sq):
-        if sq not in made: made[sq] = f4.Component(lock, 1, pre, pre.tail(sq, lt))
-        return made[sq]
+    def comp(lt):
+        if lt not in made: made[lt] = f4.Component(lock, 1, pre, pre.tail(seq, lt))
+        return made[lt]
 
     def of(spy, fake):
         return [x for x in spy.calls if x['solver'] == os.path.basename(fake.path)]
-    nonces = [(sq,) + h for sq in range(12_000) for h in [f4.nonce_hit(lock, pre, sq, lt)] if h]
-    N = comp(0).subsets; mid = round(N * (1 - share))
+    nonces = [(lt,) + h for lt in range(lt0, lt0 + 12_000) for h in [f4.nonce_hit(lock, pre, seq, lt)] if h]
+    N = comp(lt0).subsets; mid = round(N * (1 - share))
     b = next(i for i in range(1, len(nonces)) if any(r < mid for r in passing(comp(nonces[i][0]))))
-    (sa, ja, ea), (sb, jb, eb) = nonces[b - 1], nonces[b]
-    r, (j, e) = min((r, h) for r, h in passing(comp(sb)).items() if r < mid)
-    ida, idb = (sa, lt), (sb, lt)
+    (la, ja, ea), (lb, jb, eb) = nonces[b - 1], nonces[b]
+    r, (j, e) = min((r, h) for r, h in passing(comp(lb)).items() if r < mid)
+    ida, idb = (seq, la), (seq, lb)
     first = ['JOB 0', 'JOB 1', f'HIT r={r} j={j} e={e}']        # the GPU build's part of the first nonce has ended, then a hit
 
     # a hit for the second nonce while the other solver, which says nothing, is still on its part of the first
-    g.play(dict(lines=[f'HIT b={sa} j={ja} e={ea}', f'HIT b={sb} j={jb} e={eb}'], hang=True), dict(lines=first), dict(), dict())
+    g.play(dict(lines=[f'HIT b={la} j={ja} e={ea}', f'HIT b={lb} j={jb} e={eb}'], hang=True), dict(lines=first), dict(), dict())
     c.play(dict(hang=True), dict(hang=True), dict(), dict())
     trace, logs = [], []
-    st = hybrid._Legacy(lock, op, OUTPUTS, g.path, c.path, logs.append, lt, 2, share, False, trace)
+    st = hybrid._Legacy(lock, op, OUTPUTS, g.path, c.path, logs.append, lt0, 2, share, False, trace)
     with Spy() as spy:
         try:
             st.search(); err = None
@@ -449,16 +449,16 @@ def scripted():
          f'{st.fig["nonces"]}, {st.fig["subset_tries"]}; {err}')
     kinds = sorted((x['stage'], x['solver'], x['at_least'], x['estimate']) for x in st.fig['stopped'] if x['stage'] != 'nonce' or x['counted'] == 0)
     test('the runs that were stopped are listed apart, with no tries made up for them: the CPU build\'s on the nonce and on component 1',
-         kinds[:2] == [('nonce', 'fake_cpu', 0, None), ('subset 1', 'fake_cpu', 0, None)] and st.fig['nonce_tries'] == sb + 1
+         kinds[:2] == [('nonce', 'fake_cpu', 0, None), ('subset 1', 'fake_cpu', 0, None)] and st.fig['nonce_tries'] == lb - lt0 + 1
          and hybrid.not_counted(st.fig)[1:] == (0, None), f'{kinds}; nonce tries {st.fig["nonce_tries"]}')
     test('no solver process and no job file is left', spy.all_gone() and len(spy.calls) == 10 and not job_files(), f'{len(spy.calls)} starts')
 
-    def one_round(gplay, cplay, seqs=None, all_hits=False, log=None):
+    def one_round(gplay, cplay, lts=None, all_hits=False, log=None):
         g.play(*gplay); c.play(*cplay)
-        st = hybrid._Legacy(lock, op, OUTPUTS, g.path, c.path, log, lt, 2, share, False, [])
-        comps = [comp(sq) for sq in seqs or (sa, sb)]
+        st = hybrid._Legacy(lock, op, OUTPUTS, g.path, c.path, log, lt0, 2, share, False, [])
+        comps = [comp(lt) for lt in lts or (la, lb)]
         with Spy() as spy:
-            try: return st, st.round(1, comps, [(0, x.subsets) for x in comps], [(sq, lt) for sq in seqs or (sa, sb)], all_hits), None, spy
+            try: return st, st.round(1, comps, [(0, x.subsets) for x in comps], [(seq, lt) for lt in lts or (la, lb)], all_hits), None, spy
             except BaseException as x: return st, None, x, spy
 
     st, got, err, spy = one_round([dict()], [dict()])
@@ -471,21 +471,21 @@ def scripted():
     test('a part whose solver fails: an error', got is None and isinstance(err, RuntimeError) and 'solver failed (3)' in str(err), str(err))
     st, got, err, spy = one_round([dict(done=None)], [dict()])
     test('a part whose solver ends without DONE: an error', got is None and isinstance(err, RuntimeError), str(err))
-    sl = next(sq for sq, _, _ in nonces if max(passing(comp(sq)), default=0) >= mid)
-    late = max(passing(comp(sl)))
+    ll = next(lt for lt, _, _ in nonces if max(passing(comp(lt)), default=0) >= mid)
+    late = max(passing(comp(ll)))
     t0 = time.time()
-    st, got, err, spy = one_round([dict()], [dict(sleep=1.0, lines=['HIT r=%d j=%d e=%d' % ((late,) + passing(comp(sl))[late])])], seqs=(sl,))
+    st, got, err, spy = one_round([dict()], [dict(sleep=1.0, lines=['HIT r=%d j=%d e=%d' % ((late,) + passing(comp(ll))[late])])], lts=(ll,))
     test('one part at its end with no report, the other still running: the round waits for it, and takes its hit',
-         got == ({0: (late, passing(comp(sl))[late][0])}, {}) and time.time() - t0 >= 1.0, f'{got} {err}')
+         got == ({0: (late, passing(comp(ll))[late][0])}, {}) and time.time() - t0 >= 1.0, f'{got} {err}')
     logs = []
-    wrong = next(x for x in range(mid) if x not in passing(comp(sa)))
+    wrong = next(x for x in range(mid) if x not in passing(comp(la)))
     st, got, err, spy = one_round([dict(lines=[f'HIT r={wrong} j=0 e=1']), dict()], [dict()], log=logs.append)
     test('a report that does not pass in Python: skipped, the solver started again on the ranks after it, and those before it not searched twice',
          got == ({}, {}) and [x['jobs'] for x in of(spy, g)] == [[(8, 0, mid), (8, 0, mid)], [(8, wrong + 1, mid - wrong - 1), (8, 0, mid)]]
          and st.fig['subset_tries'][0] == 2 * N and any('does not pass in Python' in x for x in logs), f'{got} {err}')
     st, got, err, spy = one_round([dict(lines=[f'HIT r={N + 5} j=0 e=1'])], [dict()])
     test('a report outside the ranks of its job: an error', got is None and isinstance(err, RuntimeError), str(err))
-    lines = ['JOB 0', 'JOB 1'] + [f'HIT r={x} j={h[0]} e={h[1]}' for x, h in sorted(passing(comp(sb)).items(), reverse=True) if x < mid]
+    lines = ['JOB 0', 'JOB 1'] + [f'HIT r={x} j={h[0]} e={h[1]}' for x, h in sorted(passing(comp(lb)).items(), reverse=True) if x < mid]
     st, got, err, spy = one_round([dict(lines=lines)], [dict()], all_hits=True)
     test('a run that reports every hit: the lowest rank that passes is taken, whatever the order', got == ({1: (r, j)}, {}) and not st.fig['stopped'], f'{got} {err}')
 
@@ -562,8 +562,8 @@ def single_unchanged():
         return skip('the fixed locks', 'this Python draws other numbers from the same seed')
     want = dict(p2wsh=(2147483649, 505865631, [(75, 1), (61, -1), (27, 1), (15, -1), (4, -1), (78, -1), (34, -1), (31, 1), (17, 1), (64, 1)], 6029312),
                 pins=(2147483649, 500000091, [(45, 1), (74, 1), (21, 1), (61, 1), (15, 1), (53, 1), (47, -1), (20, -1), (38, -1)], 2048),
-                legacy=(1243, 500000000, {'pick': [3, 0, 23, 17], 'subs': [[192, 202, 205, 206], [171, 190, 203, 204], [47, 199, 200, 201]]},
-                        1244, [415, 1964, 149], 1, 4, 1))
+                legacy=(0, 500000140, {'pick': [15, 35, 10, 27], 'subs': [[114, 191, 205, 206], [161, 202, 203, 204], [128, 198, 200, 201]]},
+                        141, [2638, 40, 263], 1, 4, 1))
     with patch.object(hybrid, '_Run', side_effect=AssertionError('hybrid.py ran in a single search')):
         for path in found:
             name, got = os.path.basename(path), {}

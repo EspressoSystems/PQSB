@@ -252,7 +252,7 @@ def solver_builds():
 
 def legacy_four_solver_hits():
     """The solver's modes 7 and 8 against Python, at D = 59 where about one try in three or four passes, for the sizes
-    of level 124 (t = 4, 4, 4; K = 206) and of level 140 (t = 3, 4, 5; K = 230): over a range of sequence numbers and
+    of level 124 (t = 4, 4, 4; K = 206) and of level 140 (t = 3, 4, 5; K = 230): over a range of locktimes and
     three ranges of subset ranks for each component, the reported hits (with the scalar and its sign) must be exactly
     those Python finds; and the first find of the Python search itself must be the solver's first hit."""
     print('the solver\'s modes 7 and 8, the legacy lock with four components, against Python, at D = 59')
@@ -262,9 +262,9 @@ def legacy_four_solver_hits():
     for level in (124, 140):
         lock = legacy_four.Lock.level(level, (59,) * 4)
         pre = legacy._Pre(('d4' * 32, 1), [(66_000, b'\x00\x14' + bytes(range(20)))])
-        lt, seq0, nseq = 600_000_321, 70_000, 1 << 12
-        want = {(s,) + h for s in range(seq0, seq0 + nseq) for h in [f4.nonce_hit(lock, pre, s, lt)] if h}
-        tl = pre.tail(seq0 + 3, lt)
+        seq, lt0, nlt = 70_000, 600_000_321, 1 << 12
+        want = {(lt,) + h for lt in range(lt0, lt0 + nlt) for h in [f4.nonce_hit(lock, pre, seq, lt)] if h}
+        tl = pre.tail(seq, lt0 + 3)
         taken, comps = set(), []
         for i in (1, 2, 3):                                  # each component among the entries the earlier ones left
             comps.append(f4.Component(lock, i, pre, tl, taken)); taken |= set(comps[-1].entry[-lock.t[i - 1]:])
@@ -277,7 +277,7 @@ def legacy_four_solver_hits():
         hX = pre.state(len(codeX)); hX.update(codeX); hY = pre.state(len(codeY)); hY.update(codeY)
         keys, meta = lock.table(0)
         legacy._init({'hX': hX, 'hY': hY, 'D0': 59, 'outs': pre.outs, 'keys': keys, 'meta': meta})
-        py_seq, py_hit, _ = legacy._search_nonce((seq0, 1, nseq, lt))
+        py_lt, py_hit, _ = legacy._search_nonce((lt0, 1, nlt, seq))
         firsts = []
         for comp in comps:
             q = legacy_four._subset_state(lock, comp.i, pre, tl, set(range(1, lock.K + 1)) - set(comp.entry))
@@ -292,12 +292,12 @@ def legacy_four_solver_hits():
         for b in builds:
             name = os.path.basename(b)
             small = [] if solver.is_cpu(b) else ['--batch', f4.SMALL_BATCH]
-            got, (n, _) = f4.run_nonce(lock, pre, lt, seq0, nseq, b, 1 << 30, small, cpu_batch=f4.SMALL_BATCH)
-            test(f'{name}, level {level} sizes, component 0: {len(want)} hits over {nseq:,} sequence numbers, scalars and '
-                 'signs as Python', set(got) == want and n == nseq, f'{len(got)} reported')
-            got, _ = f4.run_nonce(lock, pre, lt, seq0, nseq, b, 1, small, cpu_batch=f4.SMALL_BATCH)
+            got, (n, _) = f4.run_nonce(lock, pre, seq, lt0, nlt, b, 1 << 30, small, cpu_batch=f4.SMALL_BATCH)
+            test(f'{name}, level {level} sizes, component 0: {len(want)} hits over {nlt:,} locktimes, scalars and '
+                 'signs as Python', set(got) == want and n == nlt, f'{len(got)} reported')
+            got, _ = f4.run_nonce(lock, pre, seq, lt0, nlt, b, 1, small, cpu_batch=f4.SMALL_BATCH)
             test(f'{name}, level {level} sizes, component 0: the first hit is the Python search\'s first nonce',
-                 got and (got[0][0], got[0][1:]) == (py_seq, py_hit), f'{got[:1]} against {py_seq}, {py_hit}')
+                 got and (got[0][0], got[0][1:]) == (py_lt, py_hit), f'{got[:1]} against {py_lt}, {py_hit}')
             for comp in comps:
                 for (i, r0), w in sub_want.items():
                     if i != comp.i: continue
@@ -308,7 +308,7 @@ def legacy_four_solver_hits():
                              f'{len(got)} reported')
             for lanes in ((0, 1, 4, 8, 16) if solver.is_cpu(b) else ()):     # a CPU build's widths; 0: the kernels a GPU runs
                 ex = ['--lanes', lanes]
-                good = set(f4.run_nonce(lock, pre, lt, seq0, nseq, b, 1 << 30, ex, cpu_batch=f4.SMALL_BATCH)[0]) == want
+                good = set(f4.run_nonce(lock, pre, seq, lt0, nlt, b, 1 << 30, ex, cpu_batch=f4.SMALL_BATCH)[0]) == want
                 good = good and all(set(f4.run_subset(c, r0, 1024, b, 1 << 30, ex, cpu_batch=f4.SMALL_BATCH)[0]) == w
                                     for c in comps for (i, r0), w in sub_want.items() if i == c.i)
                 test(f'{name}, level {level} sizes, --lanes {lanes}: every component\'s hits as Python', good)
@@ -319,6 +319,24 @@ def legacy_four_solver_hits():
                 theirs = (sorted(py[0]), py[1]) if py else None
                 test(f'{name}, level {level} sizes, component {comp.i}: the first hit from first position {c0} is the '
                      'Python search\'s', mine == theirs and theirs is not None, f'{mine} against {theirs}')
+    # Multi-output spend and locktime straddling a 64-byte SHA-256 block boundary (at = 49 and at = 62).
+    lock = legacy_four.Lock.level(124, (59,) * 4)
+    for label, outs in (
+        ('two outputs', [(40_000, b'\x00\x14' + bytes(range(20))), (20_000, b'\x51\x20' + bytes(range(32)))]),
+        ('straddling block boundary', [(40_000, b'\x00\x14' + bytes(range(20))), (20_000, b'\x6a\x17' + bytes(23))]),
+    ):
+        pre = legacy._Pre(('d5' * 32, 2), outs)
+        seq, lt0, nlt = 7, 500_000_000, 512
+        want = {(lt,) + h for lt in range(lt0, lt0 + nlt) for h in [f4.nonce_hit(lock, pre, seq, lt)] if h}
+        for b in builds:
+            small = [] if solver.is_cpu(b) else ['--batch', f4.SMALL_BATCH]
+            got, (n, _) = f4.run_nonce(lock, pre, seq, lt0, nlt, b, 1 << 30, small, cpu_batch=f4.SMALL_BATCH)
+            ok = set(got) == want and n == nlt
+            if solver.is_cpu(b):
+                ok = ok and all(set(f4.run_nonce(lock, pre, seq, lt0, nlt, b, 1 << 30, ['--lanes', l], cpu_batch=f4.SMALL_BATCH)[0]) == want
+                                for l in (0, 1, 4))
+            test(f'{os.path.basename(b)}, mode 7, {label}: {len(want)} hits over {nlt} locktimes, as Python',
+                 ok, f'{len(got)} reported')
 
 
 def legacy_default_solver():

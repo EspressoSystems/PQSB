@@ -8,8 +8,8 @@ items_ok; legacy_four_solver.nonce_hit and Component.hit), and stops the other s
 
     P2WSH, mode 4    the GPU build takes the odd sequence numbers and the CPU build the even ones, each over all 2^29
                      locktimes; the first report that passes ends the search.
-    legacy, mode 7   each build has its own locktimes (the GPU build the start and every second one after, the CPU
-                     build those between) and its own sequence cursor. A build stopped in the middle of a locktime
+    legacy, mode 7   each build has its own sequence numbers (the GPU build 0, 2, 4, ..., the CPU build 1, 3, 5, ...)
+                     and its own locktime cursor over 2^29 locktimes. A build stopped in the middle of a sequence number
                      goes on at its next one: where it was is not known, and nonces are not scarce.
     legacy, mode 8   the ranks of every job are cut in two: the GPU build takes the first 1 - cpu_share of them, the
                      CPU build the rest. A component at a nonce is out of subsets only when both parts ran to the end
@@ -34,7 +34,7 @@ import time
 from contextlib import contextmanager
 
 from . import check, legacy, legacy_four_solver as f4, solver as sv
-from .legacy import SEQ_END
+from .legacy import LOCKTIME_COUNT, LOCKTIME_START
 from .tx import SEQ_NO_RELATIVE, Input, Tx
 
 GPU_BUILDS = ('search_metal', 'search')                              # the first that is built is taken
@@ -343,7 +343,8 @@ class _Legacy:
         if sweep and many > SWEEP_HITS:
             raise ValueError(f'sweep reports every hit of a component, and this lock has about {many:,.0f} a nonce')
         self.sweep = f['theta'][0] < SWEEP_BELOW and many <= SWEEP_HITS if sweep is None else bool(sweep)
-        for s in self.sides: s.locktime, s.seq0 = locktime + s.stream, 0
+        self.lt_start, self.lt_end = locktime, locktime + LOCKTIME_COUNT
+        for s in self.sides: s.seq, s.lt0 = s.stream, locktime
         names = [s.name for s in self.sides]
         self.fig = dict(hybrid=True, solvers=[gpu, cpu], solver=' + '.join(names), batch=self.batch, cpu_share=cpu_share,
                         share_from='given' if cpu_share is not None else 'calibration', calibration=None, sweep=self.sweep,
@@ -380,30 +381,30 @@ class _Legacy:
     # ---- component 0
     def nonces(self, want):
         """At least `want` nonces (sequence, locktime, scalar) that pass component 0, checked in Python: each solver at
-        its own locktime from its own sequence cursor, until the two have reported that many together. A run that
-        ends by itself, at its hits or at the end of the sequence numbers, is counted as legacy_four_solver.search
-        counts it. A run that is stopped is counted up to its last hit, which is exact, and its solver goes on at its
-        next locktime."""
+        its own sequence number from its own locktime cursor, until the two have reported that many together. A run that
+        ends by itself, at its hits or at the end of the locktimes, is counted as legacy_four_solver.search counts it.
+        A run that is stopped is counted up to its last hit, which is exact, and its solver goes on at its next
+        sequence number."""
         lock, pre, found, t0 = self.lock, self.pre, [], time.time()
         p0 = lock.chances()[0]
 
         def start(runs, s):
             b = f4._launch(s.solver, want / p0)
             s.last, s.reports = None, 0
-            self._note(stage='nonce', solver=s.name, locktime=s.locktime, start=s.seq0, count=SEQ_END - s.seq0)
-            self._start(runs, s, [f4.nonce_job(lock, pre, s.locktime, s.seq0, SEQ_END - s.seq0)], f4._args(s.solver, want, b), b)
+            self._note(stage='nonce', solver=s.name, sequence=s.seq, start=s.lt0, count=self.lt_end - s.lt0)
+            self._start(runs, s, [f4.nonce_job(lock, pre, s.seq, s.lt0, self.lt_end - s.lt0)], f4._args(s.solver, want, b), b)
 
         def end(runs, s):
-            upto = s.last + 1 - s.seq0 if s.last is not None else 0
+            upto = s.last + 1 - s.lt0 if s.last is not None else 0
             run = self._end(runs, s, 0, counted=upto, read=lambda run: run.reports == s.reports)
             whole = bool(run.done) and run.reports == s.reports              # it ended by itself, and every hit was read here
             if whole and s.reports >= want:                  # at its hits: on from the last of them
-                self._count(s, 0, upto); s.seq0 = s.last + 1
-            elif whole and run.done[0] == SEQ_END - s.seq0:  # at the end of this locktime's sequence numbers
-                self._count(s, 0, run.done[0]); s.seq0 = SEQ_END
-            else:                                            # where it was is not known: this locktime is left
-                self._count(s, 0, upto); s.seq0 = SEQ_END
-            if s.seq0 >= SEQ_END: s.locktime, s.seq0 = s.locktime + 2, 0
+                self._count(s, 0, upto); s.lt0 = s.last + 1
+            elif whole and run.done[0] == self.lt_end - s.lt0:  # at the end of this sequence number's locktimes
+                self._count(s, 0, run.done[0]); s.lt0 = self.lt_end
+            else:                                            # where it was is not known: this sequence number is left
+                self._count(s, 0, upto); s.lt0 = self.lt_end
+            if s.lt0 >= self.lt_end: s.seq, s.lt0 = s.seq + 2, self.lt_start
 
         with _solvers() as runs:
             for s in self.sides: start(runs, s)
@@ -416,10 +417,10 @@ class _Legacy:
                     end(runs, s)
                     if len(found) < want: start(runs, s)
                     continue
-                sq, j, e = int(hit['b']), int(hit['j']), int(hit['e'])
-                s.last = sq; s.reports += 1
-                if f4.nonce_hit(lock, pre, sq, s.locktime) == (j, e): found.append((sq, s.locktime, j))
-                elif self.log: self.log(f'  {s.name}: a report at sequence {sq} that does not pass in Python: skipped')
+                lt, j, e = int(hit['b']), int(hit['j']), int(hit['e'])
+                s.last = lt; s.reports += 1
+                if f4.nonce_hit(lock, pre, s.seq, lt) == (j, e): found.append((s.seq, lt, j))
+                elif self.log: self.log(f'  {s.name}: a report at locktime {lt} that does not pass in Python: skipped')
             for s in self.sides:
                 if s.run: end(runs, s)
         self.fig['stage_seconds'][0] += time.time() - t0
@@ -650,12 +651,12 @@ def _subset_runs(comp, gpu_batch, cpu_batch):
     return make
 
 
-def _nonce_runs(lock, pre, locktime=500_000_000):
-    """make of _both for mode 7: every sequence number of a locktime, and of as many more locktimes as n takes."""
+def _nonce_runs(lock, pre, locktime=LOCKTIME_START):
+    """make of _both for mode 7: every locktime of a sequence number, and of as many more sequence numbers as n takes."""
     def make(solver, n):
-        k = min(-(-n // SEQ_END), MOST_JOBS)
-        return ([f4.nonce_job(lock, pre, locktime + i, 0, SEQ_END) for i in range(k)],
-                f4._args(solver, ALL_HITS) + ['--limit', min(n, k * SEQ_END)], f4.CPU_BATCH)
+        k = min(-(-n // LOCKTIME_COUNT), MOST_JOBS)
+        return ([f4.nonce_job(lock, pre, i, locktime, LOCKTIME_COUNT) for i in range(k)],
+                f4._args(solver, ALL_HITS) + ['--limit', min(n, k * LOCKTIME_COUNT)], f4.CPU_BATCH)
     return make
 
 

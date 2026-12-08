@@ -103,7 +103,7 @@ settings, is a factor below 1.0001 [not recomputed here].
 
 **The GPU search.** `qsb2/legacy_four_solver.py` writes the jobs; `solver/search.cu` runs them (`solver/README.md`).
 
-* *Mode 7, component 0.* A try is a sequence number at one locktime. Both digests take it, z1 over the whole script
+* *Mode 7, component 0.* A try is a locktime at one sequence number. Both digests take it, z1 over the whole script
   and z0 after the first separator, and each preimage is cut so that a try hashes only its end.
 * *Mode 8, components 1, 2 and 3.* A try is a subset of t_i of the K - G_i free list entries, by its rank in
   lexicographic order of their positions in the script. z1 hashes the script code after the first separator with
