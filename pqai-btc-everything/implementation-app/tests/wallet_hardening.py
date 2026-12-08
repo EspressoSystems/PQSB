@@ -738,6 +738,52 @@ class WalletTests(unittest.TestCase):
             with patch.object(app, 'NODE', Mock()), self.assertRaisesRegex(ValueError, 'no spend'):
                 app.dispatch(app.api_node_mine if network == 'regtest' else app.api_spend_status, {'what': 'spend'})
 
+    def test_same_txid_spend_file_cannot_override_the_committed_witness(self):
+        from qsb2 import tx as txm
+        lock = self.vault(self.a)
+        spk = txm.script_of_address(app.vault_address(), 'regtest')
+        funding = self.funding(self.a, spk, 100_000)
+        (self.a / app.FILES['outpoint']).write_text(f'{funding.txid()}:0 100000\n')
+        spend = txm.Tx(2, 0)
+        spend.inputs.append(txm.Input(funding.txid(), 0, witness=[b'committed', lock.script]))
+        spend.outputs.append((98_000, b'\x51'))
+        raw = spend.serialize().hex()
+        lock_path = self.a / app.FILES['lock']
+        cli._sign_once(SimpleNamespace(file=str(lock_path)), lambda *_: spend)
+
+        changed = txm.parse_tx(bytes.fromhex(raw))
+        changed.inputs[0].witness[0] = b'different'
+        changed_raw = changed.serialize().hex()
+        self.assertEqual(changed.txid(), spend.txid())
+        self.assertNotEqual(changed_raw, raw)
+
+        sidecar = self.a / app.FILES['spend']
+        sidecar.write_text(changed_raw + '\n')
+
+        problem = 'does not match the signed transaction kept in LOCK.json'
+        state = app.state()
+        self.assertIn(problem, state['problem'])
+        self.assertEqual((state['spend'], state['address']), ('', ''))
+        with patch.object(app, 'NODE', Mock()) as node:
+            with self.assertRaisesRegex(ValueError, problem):
+                app.dispatch(app.api_node_mine, {'what': 'spend'})
+            node.call.assert_not_called()
+
+        sidecar.write_text(raw.upper() + '\n')   # equality is on bytes, not the spelling of hex
+        with app.one_look():
+            self.assertFalse(app.vault_problem())
+            sidecar.write_text(changed_raw + '\n')
+            self.assertEqual(app.vault_spend(), raw)   # one status response uses its checked snapshot
+
+        sidecar.unlink()
+        state = app.state()
+        self.assertEqual((state['problem'], state['spend'], state['address']), ('', raw, ''))
+        record = json.loads(lock_path.read_text())
+        self.assertEqual(record.pop('spend_hex'), raw)
+        lock_path.write_text(json.dumps(record))
+        sidecar.write_text(raw + '\n')
+        self.assertEqual(app.state()['spend'], raw)   # older records held only the txid
+
     def test_legacy_mining_needs_the_funding_file_only_if_the_coin_is_unavailable(self):
         from qsb2 import tx as txm
         lock = self.vault(self.a, 'legacy')
