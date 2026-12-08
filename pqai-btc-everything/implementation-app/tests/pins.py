@@ -167,7 +167,7 @@ def whole_lock():
     test('the witness is not built for a solution over the cutoff, nor for one whose pins cannot be met, nor for one '
               'whose pairs do not pass', refused == ['cutoff', 'pins', 'signs'])
     bad = new_tx(98_999); bad.locktime = tx.locktime; bad.inputs[0].sequence = tx.inputs[0].sequence
-    test('refused: one satoshi less paid', both(lock.script, bad, wit, False))))
+    test('refused: one satoshi less paid', both(lock.script, bad, wit, False))
     at = [i for i, x in enumerate(wit[:-1]) if len(x) == 32]             # the tags
     w = list(wit); w[at[0]], w[at[1]] = w[at[1]], w[at[0]]
     test('refused: two pins\' tags exchanged', len(at) == lock.k and both(lock.script, tx, w, False))
