@@ -27,3 +27,7 @@ public import PQSB.PinsLevel91
 public import PQSB.MultiPins
 public import PQSB.MultiPins113
 public import PQSB.Toy
+public import PQSB.Script.Core
+public import PQSB.Script.SegwitBytecode
+public import PQSB.Script.ToyOracle
+public import PQSB.Script.Segwit
