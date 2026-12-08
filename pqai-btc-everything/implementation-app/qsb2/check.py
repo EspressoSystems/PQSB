@@ -71,9 +71,9 @@ def bitcoind():
 
 
 class Node:
-    """A throwaway regtest node with a funded wallet."""
+    """A throwaway regtest node with a wallet, funded by default."""
 
-    def __init__(self, port=18765, extra=()):
+    def __init__(self, port=18765, extra=(), *, initial_blocks=110):
         self.dir = tempfile.mkdtemp(prefix='qsb2-regtest-')
         self.port = port
         self.proc = subprocess.Popen([bitcoind(), '-regtest', f'-datadir={self.dir}', f'-rpcport={port}', '-listen=0',
@@ -93,7 +93,8 @@ class Node:
             self.stop(); raise SystemExit('bitcoind did not start')
         self.call('createwallet', 'w'); self.wallet = 'w'
         self.addr = self.call('getnewaddress')
-        self.call('generatetoaddress', 110, self.addr)
+        if initial_blocks:
+            self.call('generatetoaddress', initial_blocks, self.addr)
 
     def call(self, method, *params):
         import http.client                           # here, not at the top: only a node needs it, and it takes 17 ms to load

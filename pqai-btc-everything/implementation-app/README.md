@@ -135,6 +135,7 @@ python3 -m qsb2 p2wsh demo --level 64 --real        # SegWit PQSB at its real le
 python3 -m qsb2 legacy demo --level 124 --D 58     # Legacy PQSB at a low-work length: seconds
 python3 -m qsb2 legacy demo --level 124 --D 56     # Legacy PQSB at its real lengths: seconds with the GPU build
 python3 tests/run.py --regtest                      # every demo the tests run
+python3 tests/relay.py                              # two peers: relay a real level-64 spend before mining
 ```
 
 **SegWit PQSB.**
