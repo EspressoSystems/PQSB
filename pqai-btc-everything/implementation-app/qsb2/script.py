@@ -57,15 +57,20 @@ def num(v):
     return push(encode_num(v))
 
 
+def _push_header(o):
+    """The bytes of the length that follows opcode o: 1, 2 or 4 for OP_PUSHDATA1, 2 and 4, else 0."""
+    return {OP_PUSHDATA1: 1, OP_PUSHDATA2: 2, 0x4e: 4}.get(o, 0)
+
+
 def parse(script):
-    """(opcode, the item's bytes) for each item."""
+    """(opcode, the item's bytes) for each item. ValueError for a push that runs past the end, its length included."""
     i = 0
     while i < len(script):
         o = script[i]; j = i + 1
+        size = _push_header(o)
+        if i + 1 + size > len(script): raise ValueError('a push runs past the end of the script')
         if 1 <= o <= 0x4b: j += o
-        elif o == OP_PUSHDATA1: j += 1 + script[i + 1]
-        elif o == OP_PUSHDATA2: j += 2 + int.from_bytes(script[i + 1:i + 3], 'little')
-        elif o == 0x4e: j += 4 + int.from_bytes(script[i + 1:i + 5], 'little')
+        elif size: j += size + int.from_bytes(script[i + 1:i + 1 + size], 'little')
         if j > len(script): raise ValueError('a push runs past the end of the script')
         yield o, script[i:j]
         i = j
@@ -113,10 +118,11 @@ def find_and_delete(script, sig):
         if i >= len(script): break
         start = i
         o = script[i]; i += 1
+        size = _push_header(o)
+        if i + size > len(script):                    # a push whose length runs past the end: Core's GetOp fails here,
+            out += script[start:]; break              # and FindAndDelete keeps the rest of the script as it is
         if 1 <= o <= 0x4b: i += o
-        elif o == OP_PUSHDATA1: i += 1 + script[i]
-        elif o == OP_PUSHDATA2: i += 2 + int.from_bytes(script[i:i + 2], 'little')
-        elif o == 0x4e: i += 4 + int.from_bytes(script[i:i + 4], 'little')
+        elif size: i += size + int.from_bytes(script[i:i + size], 'little')
         out += script[start:i]
     return bytes(out)
 

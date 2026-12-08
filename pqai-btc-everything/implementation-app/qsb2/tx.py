@@ -154,9 +154,12 @@ def p2wsh_address(network, script):
 
 
 def dust(script):
-    """The least an output with this script must hold for nodes to relay it, in sats: 330 for a SegWit output, 546 for
-    one of the older kinds (P2PKH, P2SH)."""
-    return 330 if script[:1] and (script[0] == 0 or 0x51 <= script[0] <= 0x60) else 546
+    """The least an output with this script must hold for nodes to relay it, in sats: Bitcoin Core's GetDustThreshold
+    at its default dust relay fee of 3 sat/vB. That is three times the bytes of the output and of an input spending it:
+    294 for P2WPKH, 330 for P2WSH and Taproot, 546 for P2PKH, 540 for P2SH."""
+    size = 8 + len(varint(len(script))) + len(script)
+    witness = 4 <= len(script) <= 42 and (script[0] == 0 or 0x51 <= script[0] <= 0x60) and script[1] + 2 == len(script)
+    return 3 * (size + (32 + 4 + 1 + 107 // 4 + 4 if witness else 32 + 4 + 1 + 107 + 4))
 
 
 def script_of_address(addr, network):

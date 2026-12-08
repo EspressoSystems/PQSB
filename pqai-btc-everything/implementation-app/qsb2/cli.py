@@ -433,7 +433,8 @@ def cmd_legacy_fundtx(a):
     if change < 0: sys.exit('the input does not cover the value and the fee')
     t = Tx(2, 0); t.inputs.append(Input(txid, int(n), 0xfffffffd))
     t.outputs.append((a.value, lock.script))
-    if change >= 330: t.outputs.append((change, script_of_address(a.change, d['network'])))
+    change_script = script_of_address(a.change, d['network'])
+    if change >= dust(change_script): t.outputs.append((change, change_script))   # less would be dust there: it goes to the fee
     else: change = 0
     if not a.key:
         print(t.serialize().hex())

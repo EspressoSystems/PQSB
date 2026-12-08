@@ -52,6 +52,18 @@ def basics():
     a, b = b'\x01\x02', b'\x03'
     s = push(a) + push(b) + push(a) + bytes([0x4c, 3]) + push(a)[:3]       # the third push of a sits inside PUSHDATA1
     test('FindAndDelete: removes pushes at opcode boundaries only', find_and_delete(s, a) == push(b) + bytes([0x4c, 3]) + push(a)[:3])
+    def refused(script):
+        try: list(parse(script))
+        except ValueError: return True
+        return False
+    test('parse: a push whose length runs past the end is a ValueError, the length bytes included',
+         all(refused(x) for x in (b'\x4c', b'\x51\x4c', b'\x4d\x01', b'\x4e\x01\x00', b'\x4c\x05ab')))
+    test('FindAndDelete: a cut push at the end is kept as it is, as in Bitcoin Core',
+         find_and_delete(push(a) + b'\x51\x4c', a) == b'\x51\x4c' and find_and_delete(push(a) + b'\x4d\x01', a) == b'\x4d\x01')
+    from qsb2.tx import dust
+    test('dust: Bitcoin Core\'s thresholds at 3 sat/vB: P2WPKH 294, P2WSH and Taproot 330, P2PKH 546, P2SH 540',
+         [dust(x) for x in (b'\x00\x14' + bytes(20), b'\x00\x20' + bytes(32), b'\x51\x20' + bytes(32),
+                            b'\x76\xa9\x14' + bytes(20) + b'\x88\xac', b'\xa9\x14' + bytes(20) + b'\x87')] == [294, 330, 330, 546, 540])
     test('the fixed r: X(((q + 1) / 2) G), 21 bytes', pr.r == ecc.mul((ecc.N + 1) // 2)[0] % ecc.N and ecc.der_len(pr.r) == 21)
     test('the dummy signatures\' first numbers: the table is the x-coordinates below 128, computed again',
          list(legacy.DUMMY_X) == [x for x in range(1, 128) if ecc.lift_x(x)], f'{len(legacy.DUMMY_X)} numbers')
