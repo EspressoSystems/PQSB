@@ -10,7 +10,7 @@ introspection signature of Construction 1. The companion development `introspect
 Theorem 1, as `Introspection.theorem_five`.
 
 - Lean 4.36.0 with Mathlib v4.36.0.
-- 22 Lean files in `PQSB/` (plus `PQSB.lean`), 10,056 lines, 558 theorems, counted by the keyword `theorem`.
+- 31 Lean files in `PQSB/` (plus `PQSB.lean`), 11,771 lines, 643 theorems, counted by the keyword `theorem`.
 - No `sorry`, no `native_decide`, no added axioms. Every declaration depends on at most the three
   standard axioms `propext`, `Classical.choice` and `Quot.sound`. This was checked over every
   declaration of this project in the `PQSB` namespace with `Lean.collectAxioms`.
@@ -34,8 +34,10 @@ The paper has two constructions.
   `MultiPins113.lean` reuses its secp256k1 certificates for the 80- to 96-bit targets. The earlier
   single-position-pin layouts (`N = 79, h = 9, c = 4, μ = 120` and
   `N = 110, h = 8, c = 4, μ = 24`, measured in Section 8.1) carry the prefix `segwit` and
-  remain in `Pins*.lean`. The still earlier results with the prefix `segwit_nopins` are about
-  the lock without pins (`N = 90, h = 10` and `N = 121, h = 9`).
+  remain in `Pins*.lean`. `Prefix*.lean` models the selection and pin checks of their script
+  (`qsb2/p2wsh_pins.py`) in a restricted model of Script (item 9 of the model). The still
+  earlier results with the prefix `segwit_nopins` are about the lock without pins (`N = 90,
+  h = 10` and `N = 121, h = 9`).
 
 The statements about the distance predicate, Lemma 1 and the chained-digest bound of Appendix B
 do not depend on the lock. The chained-digest bound is proved with the factor `h!`.
@@ -115,6 +117,7 @@ about the earlier lock without pins, which the paper does not contain.
 | Section 7.3 ("Resources"), Section 8.2, Appendix D ("Resource counts", "Transaction size", "Stack soundness") | 201 operations (maximal `N = 113`), 2,686 script bytes, 44 witness items, 33 checks, 19 fixed depths in 107 bytes of pick code, witness numbers below 128, sizes of 1,222 and 1,223 vbytes (1,179 without the `OP_RETURN` output), fees of 2,811 and 2,813 satoshis, a symbolic run of all 19 fixed fetches with pool-isolation margins (`≥ P + t`, `≥ 113 + n`, `≤ 155`), and cleanup/`CLEANSTACK` arithmetic | `tag113_blocks`, `tag113_ops_table`, `tag113_max_commitments`, `tag113_bytes`, `tag113_witness_items`, `tag113_numbers_lt`, `tag113_witness_sizes`, `tag113_fees`, `tag113_symbolic_depths`, `tag113_rolls_shape`, `tag113_stack_soundness_arith` | `MultiPins113` |
 | Section 8.1 (earlier single-position-pin layout: `N = 79, h = 9, c = 4`) | Pool rule, `W = 45407401354224000 ≈ 2^55.33`, arrangements in multiples of 120, 88.093- and 80.093-bit forgery targets, nonce counts without `0.95`, 201 ops, 1,985 script bytes, 1,103 vbytes | `picks`, `card_picks_isSome`, `arrangementCount_eq`, `segwit_target_88`, `segwit_forgery_88`, `segwit_nonce_88`, `segwit_ops`, `segwit_bytes` | `Pins`, `PinsParams`, `PinsResources` |
 | Section 8.1 (earlier single-position-pin layout: `N = 110, h = 8, c = 4`) | 91.415-bit lock: `W = 12137418536760000 ≈ 2^53.43`, arrangements in multiples of 24, forgery target, nonce count, 201 ops, 45 witness items, 33 checks | `pinWays_segwit91`, `card_picks_segwit91`, `arrangementCount_segwit91`, `segwit_target_91`, `segwit_forgery_91`, `segwit_nonce_91`, `segwit91_resources` | `PinsLevel91` |
+| Earlier single-position-pin layouts (Section 8.1), the script of `qsb2/p2wsh_pins.py`; its "Selection and opening checks" were argued in Appendix C of earlier versions of the paper | In a restricted model of Script on byte strings (item 9 below), for the script up to its first `OP_OVER`: on the canonical witness of any choice of depths in the pool (and pin depths in the shortened pool), above any bottom frame and within the resource limits, the script succeeds exactly when every `HASH160` check of an opening and every `RIPEMD160` check of a tag holds, and then leaves the items `B`, opening, `A`, `T` of every position, in order, above the frame. The entries checked are those that `picks` takes, also when commitments have equal bytes. The part counts `5h + 6c - [c > 0] + ⌈(N - h - c)/2⌉` operations and `h` `HASH160` and `c` `RIPEMD160` checks, and its stack is at most `N + 1` items higher than the witness and frame. For 79/9/4, 88/8/6 and 110/8/4 (commitments, positions, pins) its bytes are those of `script_of` in `qsb2/p2wsh_pins.py`. Not about the 113-commitment lock of `p2wsh_tags.py` or the 105-commitment layout | `prefix_run`, `byte_prefix_correspondence`, `byte_prefix_success_iff`, `schedule_picks`, `positional_nodup`, `prefix_counts`, `prefix_peak`, `successful_peak`, `prefix_bytes`, `Certificates.emitter_79_9_4`, `Certificates.emitter_88_8_6`, `Certificates.emitter_110_8_4` | `Prefix*` |
 | Not in the paper: earlier lock without pins | Expected position lookups `Q_lookup`, and `Q_nonce = 1/θ`, for `N` commitments and `h` positions | `segwit_nopins_lookups` | `Work` |
 | Not in the paper: earlier lock without pins | `Q_nonce ≈ 2^37.886` and `Q_lookup ≈ 2^37.890` for 90 commitments and ten positions | `segwit_nopins_Q_nonce`, `segwit_nopins_Q_lookup` | `Params` |
 | Not in the paper: earlier lock without pins | Target 80.195 bits, with terms `2^-80.209` and `2^-86.875`; other lengths give 64.209, 72.209, 88.194, 96.193 and 104.189 bits | `segwit_nopins_target_80`, `segwit_nopins_terms_80`, `segwit_nopins_curve_targets` | `Params` |
@@ -181,6 +184,18 @@ paper's informal statement have to be compared by a reader.
 8. **Shared digests.** `relaxed_alpha_shared` takes `z_0 = z_{i+1}` and `z_1 = z_i` at position
    `i`, following `d_i = (z_i - z_{i-1}) / κ` in Appendix B. `relaxed_alpha_shared'` proves the
    same bound with the two roles exchanged.
+9. **The script up to the first `OP_OVER`** (`Prefix*.lean`), for the earlier single-position-pin
+   layouts (`script_of` in `qsb2/p2wsh_pins.py`, the first `c` positions pinned), runs in a model of
+   Script with byte strings as stack elements and only the instructions it uses: pushes, `OP_PICK`,
+   `OP_ROLL`, `OP_ADD`, `OP_HASH160`, `OP_RIPEMD160`, `OP_EQUALVERIFY`, `OP_DROP` and `OP_2DROP`. A
+   script number is accepted only in its shortest nonnegative form of at most four bytes. Bitcoin
+   Core requires the shortest form only under the standardness flag `MINIMALDATA`; under the
+   consensus rules alone it also accepts longer encodings, which the model rejects. `HASH160` and
+   `RIPEMD160` are arbitrary functions with 20-byte results. The limits of 10,000 bytes, 201
+   operations, 1,000 stack items and 520-byte elements are checked for this part of the script,
+   before it runs. The witness is canonical: from the top, each position gives its index as a script
+   number, then `B`, the opening, `A`, `T` and, at a pinned position, its tag. The model was
+   compared with Bitcoin Core's interpreter by reading its source; no proof relates the two.
 
 ## Not formalized in this library
 
@@ -201,10 +216,14 @@ paper's informal statement have to be compared by a reader.
   depth/margin arithmetic and symbolic stack-layout invariants that those arguments rely on
   are checked (`legacy_depths`, `legacy_boundary`, `ppt_symbolic_depths`,
   `ppt_stack_soundness_arith`, and the resource counts of both constructions).
-- **PQSB-segwit**: the Monte Carlo fractions `p_val ≈ 0.5118` and `f ≈ 0.6397` (`μ = 1`) /
-  `0.8840` (`μ = 2`) for the 113-commitment lock (`0.4351`, `0.5722` and `0.8547` for the
-  earlier 105-commitment layout, and the earlier `0.95` factor for the 79-commitment layout); consensus Script interpreter execution of the pool rule; and hashes
-  and tags, which are not modelled, entries being indices.
+- **PQSB-segwit**: the Monte Carlo fractions `p_val ≈ 0.5118` and `f ≈ 0.6397` (`μ = 1`) / `0.8840`
+  (`μ = 2`) for the 113-commitment lock (`0.4351`, `0.5722` and `0.8547` for the earlier
+  105-commitment layout, and the earlier `0.95` factor for the 79-commitment layout); consensus
+  Script interpreter execution of the pool rule (for the earlier single-position-pin script of
+  `qsb2/p2wsh_pins.py`, `Prefix*.lean` proves only that a canonical witness, in the model of item 9,
+  is accepted up to the first `OP_OVER` exactly when the openings and tags of the entries of the
+  pool rule check; that every accepted witness follows the pool rule is not proved there); and,
+  outside `Prefix*.lean`, hashes and tags, which are not modelled, entries being indices.
 - **The 113-commitment lock** (`MultiPins113.lean`): the Monte Carlo fraction `p_tot`, the
   Script interpreter, and a variable `OP_ROLL` argument outside the pool. The model rejects such
   an argument. In the script, an argument below the pool brings a witness number to the top, and
@@ -247,3 +266,12 @@ paper's informal statement have to be compared by a reader.
 | `MultiPins.lean` | earlier 105-commitment multi-position pin (PPT) layout, no longer in the paper: pool rule, `μ = 1` witness, forgery targets (80/88/95/96 bits), resources, fees, and its fixed depths |
 | `MultiPins113.lean` | 113-commitment multi-position pin lock of Section 7 and Appendix D (the implementation's lock with tags, `docs/tags.md`): pool rule, arrangements as pairs, `μ = 1` witness, searches over arrangements and tags, cross-check with `p2wsh_tags.py`, forgery targets (64/72/80/88/95/96 bits), resources, sizes, fees, and the 19 fixed depths |
 | `Toy.lean` | a model of the hypotheses |
+| `PrefixMachine.lean` | the model of Script of item 9: instructions, script numbers, stack access |
+| `PrefixMacros.lean` | one position of the script: the check of the opening and the check of the tag |
+| `Prefix.lean` | the script up to the first `OP_OVER`, depth schedules, `prefix_run` |
+| `PrefixLimits.lean` | serialization, resource limits, operation, height and byte counts |
+| `PrefixBytes.lean` | parsing; `prefix_run` for the script bytes |
+| `PrefixPool.lean` | depth schedules and the pool rule of `Pins.lean` |
+| `PrefixExamples.lean` | checks by evaluation: encodings, a synthetic lock, rejections |
+| `PrefixCertificates.lean` | the bytes of `script_of` for three layouts, generated by `scripts/prefix_certificates.py` |
+| `PrefixAudit.lean` | axioms of the main results; not imported by `PQSB.lean` (`lake build PQSB.PrefixAudit`) |

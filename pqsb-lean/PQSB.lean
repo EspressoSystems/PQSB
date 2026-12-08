@@ -27,3 +27,11 @@ public import PQSB.PinsLevel91
 public import PQSB.MultiPins
 public import PQSB.MultiPins113
 public import PQSB.Toy
+public import PQSB.PrefixMachine
+public import PQSB.PrefixMacros
+public import PQSB.Prefix
+public import PQSB.PrefixLimits
+public import PQSB.PrefixBytes
+public import PQSB.PrefixPool
+public import PQSB.PrefixExamples
+public import PQSB.PrefixCertificates
