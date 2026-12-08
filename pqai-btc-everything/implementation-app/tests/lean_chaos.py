@@ -191,6 +191,43 @@ LEGACY_BYTECODE_LEAN = os.path.join(REPO_ROOT, "pqsb-lean", "PQSB", "Script", "L
 MAINNET_DIR = os.path.join(APP_DIR, "mainnet")
 
 _HEX_RE = re.compile(r"\A[0-9a-fA-F]+\Z")
+_EMITTED_HEX_RE = re.compile(rb"\A(?:[0-9a-f]{2})+\Z")
+_MUTANT_RECORD_RE = re.compile(rb"\A([A-Za-z0-9_]+) ((?:[0-9a-f]{2})+)\Z")
+
+
+def require(condition, message):
+    """An archive or control check that also holds under `python3 -O`, which strips `assert`."""
+    if not condition:
+        raise RuntimeError(f"control check failed: {message}")
+
+
+def decode_emitted_script(stdout, what):
+    """Decode emitter stdout: exactly one newline-terminated line of lowercase hex byte pairs."""
+    if not stdout.endswith(b"\n") or not _EMITTED_HEX_RE.match(stdout[:-1]):
+        raise RuntimeError(f"malformed {what} output: {stdout[:60]!r}")
+    return bytes.fromhex(stdout[:-1].decode("ascii"))
+
+
+def parse_mutant_records(stdout, labels):
+    """Decode mutant-runner stdout: exactly one `<label> <lowercase hex>` line per requested label."""
+    records = stdout.split(b"\n")
+    if records.pop() != b"":
+        raise RuntimeError("mutant runner output does not end with a newline")
+    out_map = {}
+    for record in records:
+        match = _MUTANT_RECORD_RE.match(record)
+        if match is None:
+            raise RuntimeError(f"malformed mutant runner record: {record[:60]!r}")
+        label = match.group(1).decode("ascii")
+        if label not in labels:
+            raise RuntimeError(f"unexpected mutant runner label: {label!r}")
+        if label in out_map:
+            raise RuntimeError(f"duplicate mutant runner label: {label!r}")
+        out_map[label] = bytes.fromhex(match.group(2).decode("ascii"))
+    missing = sorted(set(labels) - set(out_map))
+    if missing:
+        raise RuntimeError(f"mutant runner output is missing labels: {missing}")
+    return out_map
 
 
 # ---------------------------------------------------------------------------
@@ -319,6 +356,85 @@ def test_fail_closed_runner():
                 pass
 
 
+def _expect_raises(expected, call, what, match=""):
+    try:
+        call()
+    except expected as exc:
+        if match in str(exc):
+            return
+        raise AssertionError(f"unexpected {expected.__name__} on {what}: {exc}") from exc
+    raise AssertionError(f"expected {expected.__name__} on {what}")
+
+
+def test_fail_closed_parsers():
+    """Emitter and mutant-runner output outside the strict record protocol fails, as does a failed control."""
+    if decode_emitted_script(b"00ff\n", "emitter") != b"\x00\xff":
+        raise AssertionError("decode_emitted_script misread well-formed output")
+    for bad in [b"", b"\n", b"00ff", b"00 ff\n", b"00ff \n", b" 00ff\n", b"00\tff\n", b"00ff\r\n", b"00f\n",
+                b"00FF\n", b"00fg\n", b"00ff\n\n", b"00ff\n51\n", b"00ff\nerror\n"]:
+        _expect_raises(RuntimeError, lambda: decode_emitted_script(bad, "emitter"), f"emitter output {bad!r}")
+
+    labels = ["control", "m1"]
+    if parse_mutant_records(b"m1 51\ncontrol 00ff\n", labels) != {"control": b"\x00\xff", "m1": b"\x51"}:
+        raise AssertionError("parse_mutant_records misread well-formed output")
+    for bad in [
+        b"",
+        b"control 00ff\n",
+        b"control 00ff\nm1 51",
+        b"control 00ff\nm1 51\nm1 51\n",
+        b"control 00ff\ncontrol 00ff\nm1 51\n",
+        b"control 00ff\nm1 51\nm2 51\n",
+        b"control 00ff\nm1 51\nerror: mutant failed\n",
+        b"control 00ff\nm1 51\n\n",
+        b"\ncontrol 00ff\nm1 51\n",
+        b"control 00 ff\nm1 51\n",
+        b"control  00ff\nm1 51\n",
+        b" control 00ff\nm1 51\n",
+        b"control 00ff \nm1 51\n",
+        b"control 00ff\r\nm1 51\r\n",
+        b"control 00f\nm1 51\n",
+        b"control 00FF\nm1 51\n",
+        b"control\nm1 51\n",
+        b"control \nm1 51\n",
+    ]:
+        _expect_raises(RuntimeError, lambda: parse_mutant_records(bad, labels), f"mutant runner output {bad!r}")
+
+    _expect_raises(RuntimeError, lambda: require(False, "control"), "a failed control check", "control check failed")
+
+
+def test_archive_control_mismatch(qsb_verify, lake_bin):
+    """A tampered archive, and an emitter that disagrees with the archive, stop the mutation suites."""
+    sh_bin = shutil.which("sh") or "/bin/sh"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with open(os.path.join(MAINNET_DIR, "legacy-124-1-funding.hex")) as f:
+            funding_hex = f.read().strip()
+        spk_hex = _load_mainnet_legacy124()[1].hex()
+        if funding_hex.count(spk_hex) != 1:
+            raise AssertionError("mainnet/legacy-124-1 scriptPubKey must occur once in its funding transaction")
+        last_opcode = bytes([bytes.fromhex(spk_hex)[-1] ^ 0x01]).hex()
+        with open(os.path.join(tmpdir, "legacy-124-1-funding.hex"), "w") as f:
+            f.write(funding_hex.replace(spk_hex, spk_hex[:-2] + last_opcode) + "\n")
+        shutil.copy(os.path.join(MAINNET_DIR, "legacy-124-1-spend.hex"), tmpdir)
+        _expect_raises(
+            RuntimeError,
+            lambda: _load_mainnet_legacy124(tmpdir),
+            "a tampered legacy-124-1 archive",
+            "control check failed: mainnet/legacy-124-1 scriptPubKey",
+        )
+
+        wrong_emitter = os.path.join(tmpdir, "wrong_emitter.sh")
+        with open(wrong_emitter, "w") as f:
+            f.write(f"#!{sh_bin}\necho 0051\n")
+        os.chmod(wrong_emitter, 0o755)
+        for suite in (run_mutation_suite, run_legacy_mutation_suite):
+            _expect_raises(
+                RuntimeError,
+                lambda: suite(qsb_verify, wrong_emitter, lake_bin),
+                f"{suite.__name__} with an emitter that disagrees with the archive",
+                "control check failed: --emit-",
+            )
+
+
 # ---------------------------------------------------------------------------
 # Consensus sighash & transaction builders (test-vector synthesis only)
 # ---------------------------------------------------------------------------
@@ -428,10 +544,10 @@ def _bare_legacy_lock(D, t, pub, scoms, coms):
     return lock
 
 
-def _load_mainnet_legacy124():
-    with open(os.path.join(MAINNET_DIR, "legacy-124-1-funding.hex")) as f:
+def _load_mainnet_legacy124(mainnet_dir=MAINNET_DIR):
+    with open(os.path.join(mainnet_dir, "legacy-124-1-funding.hex")) as f:
         ftx = parse_tx(bytes.fromhex(f.read().strip()))
-    with open(os.path.join(MAINNET_DIR, "legacy-124-1-spend.hex")) as f:
+    with open(os.path.join(mainnet_dir, "legacy-124-1-spend.hex")) as f:
         shex = f.read().strip()
     stx = parse_tx(bytes.fromhex(shex))
     amt, spk = ftx.outputs[stx.inputs[0].vout]
@@ -442,7 +558,7 @@ def _load_mainnet_legacy124():
         if pv is not None and 0x01 <= o <= 0x4B and len(pv) in (9, 20, 33)
     ]
     pub, rest = pushes[0], pushes[1:]
-    assert len(pub) == 33 and len(rest) == sum(Ns) + 2 * K
+    require(len(pub) == 33 and len(rest) == sum(Ns) + 2 * K, "len(pub) == 33 and len(rest) == sum(Ns) + 2 * K")
     scoms = [None] * 4
     at = 0
     for i in (0, 3, 2, 1):
@@ -451,12 +567,12 @@ def _load_mainnet_legacy124():
     pairs = rest[at:]
     dummies = list(reversed(pairs[0::2]))
     coms = list(reversed(pairs[1::2]))
-    assert dummies == legacy.dummy_signatures(K)
+    require(dummies == legacy.dummy_signatures(K), "mainnet/legacy-124-1: unexpected dummy signatures")
     lock = _bare_legacy_lock(D, t, pub, scoms, coms)
-    assert lock.script == spk
+    require(lock.script == spk, "mainnet/legacy-124-1 scriptPubKey must equal Lock._layout of its own literals")
     stack = [push_value(o, it) for o, it in parse_script(stx.inputs[0].script_sig)]
     labels = lock.witness_labels()
-    assert len(stack) == len(labels) == 57
+    require(len(stack) == len(labels) == 57, "len(stack) == len(labels) == 57")
     pos = {lbl: idx for idx, lbl in enumerate(labels)}
     picks = [scoms[i].index(hashlib.sha1(stack[pos[("S", i)]]).digest()) for i in range(4)]
     subs = []
@@ -506,10 +622,10 @@ def build_chaos_corpus(seed=20261207):
     # Key fixtures: sk_even=1 -> G (even y), sk_odd=N-1 -> -G (odd y), sk2=2 -> 2G
     sk_even = 1
     pt_even = ecc.mul(sk_even)
-    assert (pt_even[1] & 1) == 0
+    require((pt_even[1] & 1) == 0, "(pt_even[1] & 1) == 0")
     sk_odd = ecc.N - 1
     pt_odd = ecc.mul(sk_odd)
-    assert (pt_odd[1] & 1) == 1
+    require((pt_odd[1] & 1) == 1, "(pt_odd[1] & 1) == 1")
     sk_two = 2
     pt_two = ecc.mul(sk_two)
 
@@ -528,7 +644,7 @@ def build_chaos_corpus(seed=20261207):
         if ecc.lift_x(cand_x, False) is None:
             off_curve_x = cand_x
             break
-    assert off_curve_x is not None
+    require(off_curve_x is not None, "off_curve_x is not None")
 
     # =========================================================================
     # Category 1: Pubkey encoding attacks (SegWit v0 & Legacy x 4 check forms)
@@ -940,7 +1056,7 @@ def build_chaos_corpus(seed=20261207):
         dlen = rem - 3
         body += bytes([OP_PUSHDATA2]) + dlen.to_bytes(2, "little") + (b"\xcc" * dlen)
         ws_sz = bytes([OP_0, OP_IF]) + bytes(body) + bytes([OP_ENDIF, OP_1])
-        assert len(ws_sz) == target_sz
+        require(len(ws_sz) == target_sz, "len(ws_sz) == target_sz")
         spk, amt, tx = make_p2wsh_spend(ws_sz, [])
         add("5_cscriptnum_limits", f"sw_script_size_{target_sz}", spk, amt, tx, expected=exp)
 
@@ -989,7 +1105,7 @@ def build_chaos_corpus(seed=20261207):
         shex88 = f.read().strip()
     stx88_base = parse_tx(bytes.fromhex(shex88))
     amt88, spk88 = ftx88.outputs[stx88_base.inputs[0].vout]
-    assert len(stx88_base.inputs[0].witness) == 51  # 1 + 5*9 + 4 + 1
+    require(len(stx88_base.inputs[0].witness) == 51, "len(stx88_base.inputs[0].witness) == 51")  # 1 + 5*9 + 4 + 1
 
     pos88 = {}
     cur = 1
@@ -1002,7 +1118,7 @@ def build_chaos_corpus(seed=20261207):
             d[k] = cur
             cur += 1
         pos88[i] = d
-    assert cur == 50
+    require(cur == 50, "cur == 50")
 
     def clone88():
         return parse_tx(bytes.fromhex(shex88))
@@ -1081,7 +1197,7 @@ def build_chaos_corpus(seed=20261207):
     # Hybrid 0x06/0x07 conversion of A_0, B_0, and ALL 18 gate keys (valid parity -> True, wrong parity -> False)
     for kfld in ("A", "B"):
         pt_k = ecc.decompress(stx88_base.inputs[0].witness[pos88[0][kfld]])
-        assert pt_k is not None
+        require(pt_k is not None, "pt_k is not None")
         ok_pfx = 0x07 if (pt_k[1] & 1) else 0x06
         bad_pfx = 0x06 if (pt_k[1] & 1) else 0x07
         t_ok = clone88()
@@ -1567,7 +1683,10 @@ def build_chaos_corpus(seed=20261207):
     # Bare Legacy runs: push(0x00) OP_HASH160 OP_DROP <18B> OP_DUP OP_EQUAL -> True.
     # A buggy isP2SH omitting spk[1]==0x14 treats redeem=0x00 (OP_0) as P2SH -> False.
     spk_fake_p2sh = bytes([OP_HASH160, OP_DROP, 0x12]) + b"\x00" * 18 + bytes([OP_DUP, OP_EQUAL])
-    assert len(spk_fake_p2sh) == 23 and spk_fake_p2sh[0] == 0xA9 and spk_fake_p2sh[1] != 0x14 and spk_fake_p2sh[22] == 0x87
+    require(
+        len(spk_fake_p2sh) == 23 and spk_fake_p2sh[0] == 0xA9 and spk_fake_p2sh[1] != 0x14 and spk_fake_p2sh[22] == 0x87,
+        "fake P2SH scriptPubKey shape",
+    )
     _, amt_fp, tx_fp = make_legacy_spend(spk_fake_p2sh, push(b"\x00"))
     add("10_opcode_boundaries", "wrap/non_p2sh_23B_no_0x14", spk_fake_p2sh, amt_fp, tx_fp, expected=True)
 
@@ -1735,7 +1854,7 @@ def build_chaos_corpus(seed=20261207):
             )
 
     raw_mi0 = stack124[pos124[("mi", 0)]]
-    assert len(raw_mi0) == 1
+    require(len(raw_mi0) == 1, "len(raw_mi0) == 1")
     for blen, exp_nm in [(2, True), (3, True), (4, True), (5, False)]:
         st_nm = list(stack124)
         st_nm[pos124[("mi", 0)]] = raw_mi0 + b"\x00" * (blen - 1)
@@ -1743,7 +1862,7 @@ def build_chaos_corpus(seed=20261207):
 
     st_mi3_5b = list(stack124)
     st_mi3_5b[pos124[("mi", 3)]] = stack124[pos124[("mi", 3)]] + b"\x00" * 3
-    assert len(st_mi3_5b[pos124[("mi", 3)]]) == 5
+    require(len(st_mi3_5b[pos124[("mi", 3)]]) == 5, "mi_3 index must have 5 bytes")
     add("11_legacy124_tamper", "scalar_mi3_nonminimal_5b_fail", spk124, amt124, make_tx124(st_mi3_5b), expected=False)
 
     for slot_i, floor_depth in [(1, 2 * lock124.K), (2, 2 * lock124.K - 4), (3, 2 * lock124.K - 8)]:
@@ -1821,7 +1940,7 @@ def build_chaos_corpus(seed=20261207):
         add("11_legacy124_tamper", f"aux_{reuse_lbl}", spk124, amt124, make_tx124(st_xr), expected=False)
 
     raw_idx10 = stack124[pos124[("idx", 1, 0)]]
-    assert len(raw_idx10) == 2
+    require(len(raw_idx10) == 2, "len(raw_idx10) == 2")
     for blen, exp_anm in [(3, True), (4, True), (5, False)]:
         st_anm = list(stack124)
         st_anm[pos124[("idx", 1, 0)]] = raw_idx10 + b"\x00" * (blen - 2)
@@ -1857,7 +1976,7 @@ def build_chaos_corpus(seed=20261207):
 
     def _to_hybrid(comp_pk, valid_parity=True):
         pt = ecc.decompress(comp_pk)
-        assert pt is not None
+        require(pt is not None, "pt is not None")
         odd = bool(pt[1] & 1)
         pfx = (0x07 if odd else 0x06) if valid_parity else (0x06 if odd else 0x07)
         return bytes([pfx]) + pt[0].to_bytes(32, "big") + pt[1].to_bytes(32, "big")
@@ -1935,7 +2054,7 @@ def build_chaos_corpus(seed=20261207):
     # Legacy FindAndDelete collision attacks: S_0 / T_0 matching embedded 9-byte J_e pushes in scriptPubKey
     tx124_ref = make_tx124(stack124)
     j0_124 = lock124.J[0]
-    assert push(j0_124) in spk124
+    require(push(j0_124) in spk124, "push(j0_124) in spk124")
     z_scr124_del_j0 = full_legacy_digest(tx124_ref, 0, strip_separators(find_and_delete(spk124, j0_124)), 0x01)
     forged_key_j0 = legacy._dummy_key(j0_124, z_scr124_del_j0)
 
@@ -2047,6 +2166,7 @@ def _eval_mutants_with_lean(lake_bin, tmpdir, named_sources, coms, pub, limits, 
         "import ScriptConformance.Hex",
         "open PQSB.Script",
         "open ScriptConformance.Hex",
+        "set_option linter.unusedVariables false",
         "",
     ]
     for label, src in named_sources:
@@ -2080,7 +2200,6 @@ def _eval_mutants_with_lean(lake_bin, tmpdir, named_sources, coms, pub, limits, 
         [lake_bin, "env", "lean", "--run", driver_path],
         cwd=os.path.join(REPO_ROOT, "pqsb-lean"),
         capture_output=True,
-        text=True,
         timeout=180,
         shell=False,
     )
@@ -2089,16 +2208,7 @@ def _eval_mutants_with_lean(lake_bin, tmpdir, named_sources, coms, pub, limits, 
             f"lake env lean --run failed ({proc.returncode}):\n"
             f"stdout={proc.stdout[:500]!r}\nstderr={proc.stderr[:500]!r}"
         )
-    out_map = {}
-    for line in proc.stdout.splitlines():
-        parts = line.strip().split()
-        if len(parts) == 2 and parts[0] in {lbl for lbl, _ in named_sources}:
-            out_map[parts[0]] = bytes.fromhex(parts[1])
-    if len(out_map) != len(named_sources):
-        raise RuntimeError(
-            f"Lean mutant runner output count mismatch: got {len(out_map)}, expected {len(named_sources)}"
-        )
-    return out_map
+    return parse_mutant_records(proc.stdout, [lbl for lbl, _ in named_sources])
 
 
 def run_mutation_suite(qsb_verify, lean_bin, lake_bin):
@@ -2129,7 +2239,10 @@ def run_mutation_suite(qsb_verify, lean_bin, lake_bin):
     coms88 = list(reversed([pv for (_, pv) in parsed_items[:79]]))
     pub88 = parsed_items[-2][1]
     limits88, n88, p88 = p2wsh_pins.LEVELS[88]
-    assert len(coms88) == n88 == 79 and pub88 is not None and len(pub88) == 33
+    require(
+        len(coms88) == n88 == 79 and pub88 is not None and len(pub88) == 33,
+        "mainnet/pins-88-1: expected 79 commitments and a 33-byte key",
+    )
 
     # Query canonical Lean emitter via pqsb-script-check --emit-segwit
     emit_line = (
@@ -2138,16 +2251,18 @@ def run_mutation_suite(qsb_verify, lean_bin, lake_bin):
     )
     emit_proc = subprocess.run(
         [lean_bin, "--emit-segwit"],
-        input=emit_line,
+        input=emit_line.encode("ascii"),
         capture_output=True,
-        text=True,
         timeout=30,
         shell=False,
     )
     if emit_proc.returncode != 0:
-        raise RuntimeError(f"pqsb-script-check --emit-segwit failed: {emit_proc.stderr}")
-    canonical_lean_bytes = bytes.fromhex(emit_proc.stdout.strip())
-    assert canonical_lean_bytes == orig_wit_script == p2wsh_pins.script_of(coms88, pub88, list(limits88), p88)
+        raise RuntimeError(f"pqsb-script-check --emit-segwit failed: {emit_proc.stderr!r}")
+    canonical_lean_bytes = decode_emitted_script(emit_proc.stdout, "--emit-segwit")
+    require(
+        canonical_lean_bytes == orig_wit_script == p2wsh_pins.script_of(coms88, pub88, list(limits88), p88),
+        "--emit-segwit, the mainnet/pins-88-1 witness script and p2wsh_pins.script_of must agree",
+    )
 
     mutations = [
         (
@@ -2314,6 +2429,7 @@ def _eval_legacy_mutants_with_lean(lake_bin, tmpdir, named_sources, lock):
         "import ScriptConformance.Hex",
         "open PQSB.Script",
         "open ScriptConformance.Hex",
+        "set_option linter.unusedVariables false",
         "",
     ]
     for label, src in named_sources:
@@ -2382,7 +2498,6 @@ def _eval_legacy_mutants_with_lean(lake_bin, tmpdir, named_sources, lock):
         [lake_bin, "env", "lean", "--run", driver_path, params_path],
         cwd=os.path.join(REPO_ROOT, "pqsb-lean"),
         capture_output=True,
-        text=True,
         timeout=180,
         shell=False,
     )
@@ -2391,17 +2506,7 @@ def _eval_legacy_mutants_with_lean(lake_bin, tmpdir, named_sources, lock):
             f"lake env lean --run (Legacy) failed ({proc.returncode}):\n"
             f"stdout={proc.stdout[:500]!r}\nstderr={proc.stderr[:500]!r}"
         )
-    out_map = {}
-    valid_labels = {lbl for lbl, _ in named_sources}
-    for line in proc.stdout.splitlines():
-        parts = line.strip().split()
-        if len(parts) == 2 and parts[0] in valid_labels:
-            out_map[parts[0]] = bytes.fromhex(parts[1])
-    if len(out_map) != len(named_sources):
-        raise RuntimeError(
-            f"Lean legacy mutant runner output count mismatch: got {len(out_map)}, expected {len(named_sources)}"
-        )
-    return out_map
+    return parse_mutant_records(proc.stdout, [lbl for lbl, _ in named_sources])
 
 
 def run_legacy_mutation_suite(qsb_verify, lean_bin, lake_bin):
@@ -2413,16 +2518,18 @@ def run_legacy_mutation_suite(qsb_verify, lean_bin, lake_bin):
 
     emit_proc = subprocess.run(
         [lean_bin, "--emit-legacy"],
-        input=_format_legacy_emit_line(lock124) + "\n",
+        input=(_format_legacy_emit_line(lock124) + "\n").encode("ascii"),
         capture_output=True,
-        text=True,
         timeout=60,
         shell=False,
     )
     if emit_proc.returncode != 0:
-        raise RuntimeError(f"pqsb-script-check --emit-legacy failed: {emit_proc.stderr}")
-    canonical_lean_bytes = bytes.fromhex(emit_proc.stdout.strip())
-    assert canonical_lean_bytes == orig_spk124 == lock124.script
+        raise RuntimeError(f"pqsb-script-check --emit-legacy failed: {emit_proc.stderr!r}")
+    canonical_lean_bytes = decode_emitted_script(emit_proc.stdout, "--emit-legacy")
+    require(
+        canonical_lean_bytes == orig_spk124 == lock124.script,
+        "--emit-legacy, the mainnet/legacy-124-1 scriptPubKey and Lock._layout must agree",
+    )
 
     tx_empty_cosig = parse_tx(bytes.fromhex(shex124))
     st_empty = list(stack124)
@@ -2576,6 +2683,8 @@ def main():
     lake_bin = resolve_lake_bin(args.lake_bin)
 
     test_fail_closed_runner()
+    test_fail_closed_parsers()
+    test_archive_control_mismatch(qsb_verify, lake_bin)
     print("[ok] fail-closed chaos runner unit checks passed")
 
     records, cat_counts, pinned = build_chaos_corpus(seed=args.seed)
