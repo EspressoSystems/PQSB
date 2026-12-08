@@ -1,6 +1,6 @@
 % Bibliography for introspection-pqsb.tex.
 %
-% PUBLISHED PAPERS. The string definitions and the four entries that follow are copied
+% PUBLISHED PAPERS. The string definitions and the three entries that follow are copied
 % verbatim from cryptobib (github.com/cryptobib/export, commit 131f50fc01 of 1 December 2026):
 % the entries from crypto.bib, the strings from abbrev3.bib (short venue names).
 
@@ -10,15 +10,6 @@
 @string{ccs19addr =             ""}
 @string{ccs19month =            nov}
 @string{ccspub =                "{ACM} Press"}
-@string{fcw17ed =               "Michael Brenner and Kurt Rohloff and Joseph Bonneau and Andrew Miller and Peter Y. A. Ryan and Vanessa Teague and Andrea Bracciali and Massimiliano Sala and Federico Pintore and Markus Jakobsson"}
-@string{fcw17name =             "FC 2017 Workshops"}
-@string{fcw17vol =              "10323"}
-@string{fc17addr =              ""}
-@string{fcw17addr =             fc17addr}
-@string{fcw17month =            apr}
-@string{springer_cham =         "Springer, Cham"}
-@string{fc17pub =               springer_cham}
-@string{fcw17pub =              fc17pub}
 @string{mylncs =                "{LNCS}"}
 @string{stocname =              "ACM STOC"}
 @string{stoc90name =            "22nd " # stocname}
@@ -52,22 +43,6 @@
   url =          "https://eprint.iacr.org/2004/332",
 }
 
-@InProceedings{FCW:LiaKat17,
-  author =       "Kevin Liao and
-                  Jonathan Katz",
-  title =        "Incentivizing Blockchain Forks via Whale Transactions",
-  pages =        "264--279",
-  editor =       fcw17ed,
-  booktitle =    fcw17name,
-  volume =       fcw17vol,
-  address =      fcw17addr,
-  month =        fcw17month,
-  publisher =    fcw17pub,
-  series =       mylncs,
-  year =         2017,
-  doi =          "10.1007/978-3-319-70278-0_17",
-}
-
 @InProceedings{STOC:Rompel90,
   author =       "John Rompel",
   title =        "One-Way Functions are Necessary and Sufficient for Secure Signatures",
@@ -80,8 +55,6 @@
   doi =          "10.1145/100216.100269",
 }
 
-% Written by hand in the layout of cryptobib, under the key that cryptobib uses for this paper.
-% Not copied from cryptobib; replace it with the verbatim entry when crypto.bib is next at hand.
 @InProceedings{ACISP:ReyRey02,
   author =       "Leonid Reyzin and
                   Natan Reyzin",
@@ -97,8 +70,6 @@
   doi =          "10.1007/3-540-45450-0_11",
 }
 
-% Written by hand in the layout of cryptobib, under the key that cryptobib uses for this paper.
-% Not copied from cryptobib; replace it with the verbatim entry when crypto.bib is next at hand.
 @InProceedings{C:Merkle89a,
   author =       "Ralph C. Merkle",
   title =        "A Certified Digital Signature",
@@ -113,8 +84,6 @@
   doi =          "10.1007/0-387-34805-0_21",
 }
 
-% Written by hand in the layout of cryptobib, under the key that cryptobib uses for this paper.
-% Not copied from cryptobib; replace it with the verbatim entry when crypto.bib is next at hand.
 @InProceedings{AC:RNSL17,
   author =       "Martin Roetteler and
                   Michael Naehrig and
@@ -177,14 +146,6 @@
   month        = dec,
   year         = {2026},
   url          = {https://github.com/fireblocks-labs/pqb/blob/main/whitepaper/PQB.pdf}
-}
-
-@misc{bitcoin,
-  author = {Satoshi Nakamoto},
-  title  = {{Bitcoin}: A Peer-to-Peer Electronic Cash System},
-  year   = {2008},
-  url    = {https://bitcoin.org/bitcoin.pdf},
-  note   = {Sections 5, 6, and 11}
 }
 
 % BITCOIN SPECIFICATIONS AND SOURCE CODE.
@@ -264,30 +225,6 @@
             demonstration, before subsequent implementation optimizations}
 }
 
-@misc{qsb-benchmark,
-  key          = {QSB challenge},
-  title        = {{Quantum-Safe Bitcoin} Optimization Challenge},
-  howpublished = {Benchmark specification and scoring convention},
-  url          = {https://github.com/Layr-Labs/quantum-safe-bitcoin-challenge},
-  note         = {Accessed 30 November 2026}
-}
-
-@misc{qsb-leaderboard,
-  author       = {{Yukon}},
-  title        = {{Quantum Safe Bitcoin} Challenge},
-  howpublished = {{RTX} 4090 pinning throughput},
-  url          = {https://www.yukon.org/qsb},
-  note         = {Accessed 30 November 2026}
-}
-
-@misc{qsb-subset-rate,
-  author       = {{Yukon}},
-  title        = {kshitij-hash solver profile},
-  howpublished = {{RTX} 4090 subset throughput},
-  url          = {https://www.yukon.org/solver/kshitij-hash?benchmark=pinning&challenge=qsb},
-  note         = {Accessed 30 November 2026}
-}
-
 @misc{pqsb-benchmarks,
   key   = {PQSB benchmarks},
   title = {{PQSB} implementation and benchmark records},
@@ -295,7 +232,8 @@
   note  = {Folder \texttt{pqai-btc-everything} of the PQSB repository: the implementations
            \texttt{implementation-app} (current, with the Metal build behind the laptop figures) and
            \texttt{implementation-cuda} (the RTX 5090 legacy search), and the reports
-           \texttt{benchmarks/rtx5090.md}, \texttt{benchmarks/macbook-m3-metal-main.md}, and
+           \texttt{benchmarks/rtx5090.md}, \texttt{benchmarks/rtx5090-segwit-tags.md},
+           \texttt{benchmarks/macbook-m3-metal-main.md}, \texttt{benchmarks/macbook-m3-hybrid.md}, and
            \texttt{benchmarks/extrapolation.txt}. \texttt{implementation-metal} holds an earlier Metal build},
   url   = {https://github.com/EspressoSystems/PQSB}
 }

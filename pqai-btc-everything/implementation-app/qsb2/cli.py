@@ -1,20 +1,22 @@
-"""python3 -m qsb2 ...: SegWit PQSB (the P2WSH lock with pins) and Legacy PQSB, at the levels of the README.
+"""python3 -m qsb2 ...: SegWit PQSB (the P2WSH lock with tags over groups) and Legacy PQSB, at the levels of the README.
 
     count                                    level 80 of SegWit PQSB against its expected figures, and every level's figures
     check-mainnet                            the spends of the first P2WSH lock on mainnet, rebuilt and checked from public data
 
     p2wsh new LOCK.json [--level 80] [--network N]   a lock with fresh secrets; prints the address to fund
     p2wsh spend LOCK.json --outpoint TXID:V --amount SATS --to ADDR --fee SATS [--funding FUND.hex]
-                [--solver PATH | --python]   search, check, write LOCK.spend.hex for your own node to broadcast;
-                                             a fee under 1 sat/vB is refused (--low-fee writes it all the same)
-    p2wsh demo [--level 80] [--real] [--python]      funded, spent, relayed and mined on regtest; test limits unless --real
-    p2wsh rate [--solver PATH]               the solver's rate here, and the time to sign at each level
+                [--solver PATH | --python | --hybrid]   search, check, write LOCK.spend.hex for your own node to
+                                             broadcast; a fee under 1 sat/vB is refused (--low-fee writes it all the same)
+    p2wsh demo [--level 80] [--real] [--solver PATH | --python | --hybrid] [--pins]   funded, spent, relayed and mined on
+                                             regtest; test limits unless --real; --pins: the earlier lock with pins,
+                                             which is still spent
+    p2wsh rate [--solver PATH] [--hybrid]    the solver's rate here, and the time to sign at each level
 
     legacy new LOCK.json --level 124 [--D 58] [--network N]   the legacy lock with four components
     legacy fundtx LOCK.json --input TXID:V --input-sats S --value V --change ADDR --fee F [--key KEY.json --prev PREV.hex]
-    legacy spend LOCK.json --funding FUND.hex --to ADDR --fee F [--output N | --outpoint TXID:N] [--solver PATH | --python]
-    legacy demo [--level 124] [--D 58] [--solver PATH | --python]   funded, spent and mined on regtest
-    legacy rate [--solver PATH] [--quick]    the search's rates here (Python's, or the solver's), and the time to sign at each level
+    legacy spend LOCK.json --funding FUND.hex --to ADDR --fee F [--output N | --outpoint TXID:N] [--solver PATH | --python | --hybrid]
+    legacy demo [--level 124] [--D 58] [--solver PATH | --python | --hybrid]   funded, spent and mined on regtest
+    legacy rate [--solver PATH] [--quick] [--hybrid]   the search's rates here (Python's, or the solver's), and the time to sign at each level
 
     scan [--from HEIGHT] [--index explorer/index.json] [--follow] [--interval S] [--mempool] [--datadir DIR | --cookie FILE] [--rpc-url URL]
          [--source node | esplora] [--esplora-url URL ...]
@@ -27,6 +29,21 @@ the level's security. The legacy lock with four components is searched by the so
 (--solver PATH names one), else, or with --python, in Python on every core. Unless --solver names it, the CPU build
 without the SHA-256 instructions (search_cpu) is not used on a CPU that has them: Python's hashlib uses them, and the
 Python search is faster there.
+
+Without --solver, the SegWit commands search with the GPU build if one is built, else with a CPU build. Where a GPU
+build and a CPU build with the SHA-256 instructions are both built, a search expected to take 2^30 tries or more first
+runs each for about half a second and takes the faster (solver.segwit_solver), and so does p2wsh rate: on a MacBook
+M3 that is search_armsha_cpu, not search_metal. The legacy commands are not changed by this.
+
+`p2wsh new` makes the lock with tags (qsb2/p2wsh_tags.py). `p2wsh spend` also spends a LOCK.json of the earlier locks,
+with pins or with none, that was funded before: those are no longer made.
+
+--hybrid, on p2wsh spend, demo and rate and on legacy spend, demo and rate: a GPU build of the solver (search_metal,
+else search) and a CPU build (search_armsha_cpu, search_shani_cpu, else search_cpu) at the same time, each on its own
+part of the search (docs/hybrid.md). With it --solver names the GPU build and --cpu-solver the CPU build; --cpu-threads
+sets the CPU build's threads (every core by default); on the legacy commands --cpu-share sets the part of each subset
+component's ranks the CPU build takes (measured at the start by default). rate --hybrid prints each solver's rate alone,
+both at once and their sum. Without --hybrid every command searches as before.
 
 LOCK.json holds the secrets: it is written with mode 600 and must never be committed or shared. A lock is spent
 once: the tools refuse a second, different spend, which would show more openings.
@@ -42,12 +59,12 @@ import sys
 import tempfile
 import time
 
-from . import check, ecc, estimates, legacy, legacy_four, legacy_four_solver, model, p2wsh, p2wsh_pins, predicate as pr, scan, solver
+from . import check, ecc, estimates, hybrid, legacy, legacy_four, legacy_four_solver, model, p2wsh, p2wsh_pins, p2wsh_tags, predicate as pr, scan, solver
 from .script import hash160, parse, push_value
 from .tx import Tx, Input, parse_tx, script_of_address, p2wsh_address, dust, HRP
 
 ROOT = check.ROOT
-P2WSH_LEVELS = [str(b) for b in sorted(p2wsh_pins.LEVELS)]
+P2WSH_LEVELS = [str(b) for b in sorted(p2wsh_tags.LEVELS)]
 LEGACY_LEVELS = [str(b) for b in sorted(legacy_four.LEVELS)]
 
 
@@ -170,21 +187,27 @@ def _sign_once(a, build):
 
 # ---------------------------------------------------------------- count and the mainnet check
 def cmd_count(a):
-    lk = p2wsh_pins.PinLock.level(80)
-    print('SegWit PQSB, the P2WSH lock with pins, level 80: 79 commitments, 9 positions, 4 pinned, D = 56 then 8 x 59 [built]')
-    print(f'  {len(lk.script):,} bytes, {lk.ops()} operations (expected: 1,985 and 201)')
-    print(f'  signer: 2^{math.log2(lk.owner_tries()):.3f} tries a spend, with {lk.cutoff} arrangements left (expected: about 2^31.79)')
-    print(f'  forger: 2^{math.log2(lk.forgery_bound()):.3f} a try (expected: 2^-80.09)')
+    lk = p2wsh_tags.TagLock.level(80)
+    print('SegWit PQSB, the P2WSH lock with tags over groups, level 80: 113 commitments, 8 positions in 3 groups, D = 56 then 7 x 59 [built]')
+    print(f'  {len(lk.script):,} bytes, {lk.ops()} operations (expected: 2,686 and 201)')
+    print(f'  signer: 2^{math.log2(lk.owner_tries()):.3f} tries a spend, with at most {lk.cutoff} arrangement left (expected: about 2^27.46)')
+    print(f'  forger: 2^{math.log2(lk.forgery_bound()):.3f} a try (expected: 2^-80.00)')
     print(f'  the correction delta: 2^{math.log2(pr.delta(58)):.3f} at 58 bytes, 2^{math.log2(pr.delta(59)):.3f} at 59 '
           f'(expected: 2^-90.197 and 2^-82.304)')
-    print('\nSegWit PQSB levels: the lock with pins [built]; times at the rates of qsb2/estimates.py [estimate]')
-    print('  level  positions  commitments  pins  lengths                         bytes  signer      forger a try  RTX 5090        MacBook M3')
+    print('\nSegWit PQSB levels: the lock with tags [built]; times at the rates of qsb2/estimates.py, measured on this lock [estimate]')
+    print('  level  positions  commitments  schedule      joins  cap  lengths                         bytes  signer      forger a try  RTX 5090        MacBook M3, --hybrid')
+    for b in sorted(p2wsh_tags.LEVELS):
+        lk = p2wsh_tags.TagLock.level(b); g, m = estimates.p2wsh(lk)
+        print(f'  {b:<5}  {lk.h:<9}  {lk.n:<11}  {lk.sched:<12}  {lk.sizes:<5}  {lk.cutoff:<3}  {" ".join(map(str, lk.D)):<30}  {len(lk.script):,}  2^{math.log2(lk.owner_tries()):5.2f}    '
+              f'2^{math.log2(lk.forgery_bound()):7.2f}     {estimates.when(g):<15} {estimates.when(m)}')
+    print('\nThe earlier SegWit PQSB, the lock with pins: no longer made, still spent [built]; times at the same rates [estimate]')
+    print('  level  positions  commitments  pins  lengths                         bytes  signer      forger a try  RTX 5090        MacBook M3, --hybrid')
     for b in sorted(p2wsh_pins.LEVELS):
         lk = p2wsh_pins.PinLock.level(b); g, m = estimates.p2wsh(lk)
         print(f'  {b:<5}  {lk.h:<9}  {lk.n:<11}  {lk.k:<4}  {" ".join(map(str, lk.D)):<30}  {len(lk.script):,}  2^{math.log2(lk.owner_tries()):5.2f}    '
               f'2^{math.log2(lk.forgery_bound()):7.2f}     {estimates.when(g):<15} {estimates.when(m)}')
     print('\nLegacy levels: four components [built]; times [estimate]')
-    print('  level  D                 t          K    scalars           bytes  ops  signer: total = nonce, subsets               forger    RTX 5090        M3 GPU, Metal')
+    print('  level  D                 t          K    scalars           bytes  ops  signer: total = nonce, subsets               forger    RTX 5090        MacBook M3, --hybrid')
     for b in sorted(legacy_four.LEVELS):
         lk = legacy_four.Lock.level(b); f = lk.figures(); g, m = estimates.four(lk)
         tt = ', '.join(f'2^{math.log2(x):.2f}' for x in f['tries'])
@@ -245,9 +268,18 @@ def _check_mainnet_one(fund_file, spend_file):
 
 
 # ---------------------------------------------------------------- the P2WSH lock
-def _p2wsh_lock(level, test=False):
-    """SegWit PQSB's lock, with pins, at a level of p2wsh_pins.LEVELS."""
-    return p2wsh_pins.PinLock.level(int(level), test=test)
+def _p2wsh_lock(level, test=False, pins=False):
+    """SegWit PQSB's lock, with tags over groups, at a level of p2wsh_tags.LEVELS. pins=True: the earlier lock with
+    pins at that level of p2wsh_pins.LEVELS, for a demo on regtest that such a lock is still spent."""
+    if pins: return p2wsh_pins.PinLock.level(int(level), test=test)
+    return p2wsh_tags.TagLock.level(int(level), test=test)
+
+
+def _p2wsh_words(lock):
+    """A SegWit lock's layout in words: the tags or pins it has."""
+    kind = p2wsh_tags.kind_of(lock)
+    if kind == 'tags': return f'{lock.h} positions in {lock.groups} groups with a tag each (schedule {lock.sched}, joins {lock.sizes}, cap {lock.cutoff})'
+    return f'{lock.h} positions, {lock.k} pinned' if kind == 'pins' else f'{lock.h} positions, no pins'
 
 
 def _require_mainnet_verifier(network):
@@ -261,8 +293,8 @@ def cmd_p2wsh_new(a):
     if a.test_limits and a.network == 'main': sys.exit('--test-limits gives almost no security: not on mainnet')
     _require_mainnet_verifier(a.network)
     lock = _p2wsh_lock(a.level, test=a.test_limits)
-    _write_secret(a.file, p2wsh_pins.to_json(lock, a.network))
-    print(f'{a.file}: {lock.n} commitments, {lock.k} pinned positions, {len(lock.script):,} bytes, {lock.ops()} operations, limits {list(lock.D)}')
+    _write_secret(a.file, p2wsh_tags.to_json(lock, a.network))
+    print(f'{a.file}: {lock.n} commitments, {_p2wsh_words(lock)}, {len(lock.script):,} bytes, {lock.ops()} operations, limits {list(lock.D)}')
     print(f'fund once: {p2wsh_address(a.network, lock.script)}')
 
 
@@ -273,18 +305,55 @@ def _p2wsh_destination(lock, network, to):
     return destination
 
 
-def p2wsh_build_spend(lock, network, outpoint, amount, to, fee, how=None, log=print):
+def _pair(a):
+    """The two solvers of --hybrid and its settings (dict: gpu, cpu, cpu_share, cpu_threads), or None without it. The
+    flags that only mean something with --hybrid are refused without it, so that none is passed over in silence."""
+    share, threads = getattr(a, 'cpu_share', None), getattr(a, 'cpu_threads', None)
+    extra = [f for f, v in (('--cpu-solver', getattr(a, 'cpu_solver', None)), ('--cpu-share', share), ('--cpu-threads', threads))
+             if v is not None]
+    if not getattr(a, 'hybrid', False):
+        if extra: sys.exit(f'{", ".join(extra)}: only with --hybrid')
+        return None
+    if getattr(a, 'python', False): sys.exit('--hybrid runs two builds of the solver at once: not with --python')
+    if share is not None and not 0 <= share <= 1: sys.exit('--cpu-share is the part of the ranks the CPU build takes: from 0 to 1')
+    if threads is not None and threads < 1: sys.exit('--cpu-threads is at least 1')
+    gpu, cpu = hybrid.pair(a.solver, a.cpu_solver)
+    return dict(gpu=gpu, cpu=cpu, cpu_share=share, cpu_threads=threads)
+
+
+def _pair_names(pair):
+    return f'{os.path.basename(pair["gpu"])} and {os.path.basename(pair["cpu"])} at once'
+
+
+def _not_counted(fig):
+    """The line on the runs of a hybrid search that were stopped before their DONE: their tries are in no counted figure."""
+    runs, least, est = hybrid.not_counted(fig)
+    if not runs: return '  no run was stopped before its DONE: the counted tries are all the tries'
+    return (f'  not counted: the tries of {runs} run(s) that were stopped before DONE, which the solver did not report. At '
+            f'least {least:,} [lower bound: each run\'s last progress line], '
+            + (f'about {est:,} [estimate: a rate times each run\'s time]' if est is not None else
+               'and no estimate, since no rate is known for one of them'))
+
+
+def p2wsh_build_spend(lock, network, outpoint, amount, to, fee, how=None, log=print, pair=None):
     txid, vout = outpoint.split(':')
     out = amount - fee
     destination = _p2wsh_destination(lock, network, to)
     if out < dust(destination): raise SystemExit('the fee leaves too little to pay out')
     tx = Tx(2, 0); tx.inputs.append(Input(txid, int(vout)))
     tx.outputs.append((out, destination))
-    if how == 'python':
+    if pair:
+        sol, fig = hybrid.search_p2wsh(lock, tx, amount, pair['gpu'], pair['cpu'], log=log, cpu_threads=pair['cpu_threads'])
+        by = ', '.join(f'{n} {t:,}, started {fig["runs"][n]} time(s)' for n, t in fig['tries_by'].items())
+        log(f'  found by {fig["winner"]}, of {_pair_names(pair)}, in {fig["seconds"]:,.0f} s: {fig["tries"]:,} tries counted, those '
+            f'of the runs that ended by themselves ({by})')
+        log(_not_counted(fig))
+        tx.search_figures = fig
+    elif how == 'python':
         sol, tries = lock.search(tx, amount)
         log(f'  found by Python after {tries:,} tries')
     else:
-        path = how or solver.default_solver()
+        path = how or solver.segwit_solver(lock, log=log)
         if not path: raise SystemExit('no solver: run solver/build.sh, or --python for test limits')
         sol, tries, secs = solver.search(lock, tx, amount, path, log=log)
         log(f'  found by {os.path.basename(path)}: {tries:,} tries in {secs:,.0f} s')
@@ -322,12 +391,15 @@ def _build_p2wsh_spend(a, d):
     if d['network'] == 'main' and not a.funding:
         sys.exit('mainnet spend requires --funding and a built consensus verifier')
     _require_mainnet_verifier(d['network'])
-    lock = p2wsh_pins.from_json(d)
+    lock = p2wsh_tags.from_json(d)                  # the lock with tags, or an earlier lock that was funded before
+    if p2wsh_tags.kind_of(lock) != 'tags':
+        print(f'{a.file}: an earlier SegWit PQSB lock ({_p2wsh_words(lock)}): no longer made, spent as before')
     _p2wsh_coin(a, lock)
     destination = _p2wsh_destination(lock, d['network'], a.to)
+    pair = _pair(a)
     most = lock.spend_vsize(destination) if hasattr(lock, 'spend_vsize') else 0   # before the search,
     if a.fee < most - 1 and not a.low_fee: sys.exit(_low_fee(a.fee, most))                                   # which can be long
-    tx = p2wsh_build_spend(lock, d['network'], a.outpoint, a.amount, a.to, a.fee, 'python' if a.python else a.solver)
+    tx = p2wsh_build_spend(lock, d['network'], a.outpoint, a.amount, a.to, a.fee, 'python' if a.python else a.solver, pair=pair)
     good, why, _ = model.run(lock.script, tx.inputs[0].witness[:-1], tx, 0, a.amount, legacy=False)
     c = check.consensus(tx.serialize().hex(), open(a.funding).read().strip(), tx.inputs[0].vout) if a.funding else None
     print(f'model: {why}; consensus library: {_yes(c) if a.funding else "not run (no --funding)"}; '
@@ -340,8 +412,10 @@ def _build_p2wsh_spend(a, d):
 
 
 def cmd_p2wsh_demo(a):
-    lock = _p2wsh_lock(a.level, test=not a.real)
-    print(f'lock: level {a.level}, {lock.n} commitments, {lock.h} positions, {lock.k} pinned, '
+    pair = _pair(a)
+    if a.pins and a.level not in map(str, p2wsh_pins.LEVELS): sys.exit(f'the earlier lock with pins has no level {a.level}')
+    lock = _p2wsh_lock(a.level, test=not a.real, pins=a.pins)
+    print(f'lock: {"the earlier lock with pins, " if a.pins else ""}level {a.level}, {lock.n} commitments, {_p2wsh_words(lock)}, '
           f'lengths {list(lock.D)}{"" if a.real else " (test limits)"}, {len(lock.script):,} bytes, {lock.ops()} operations')
     node = check.Node()
     try:
@@ -354,7 +428,7 @@ def cmd_p2wsh_demo(a):
         node.call('generatetoaddress', 1, node.addr)
         amount = fund.outputs[vout][0]
         tx = p2wsh_build_spend(lock, 'regtest', f'{fid}:{vout}', amount, node.call('getnewaddress'), 2_000,
-                               'python' if a.python else None)
+                               'python' if a.python else a.solver, pair=pair)
         raw = tx.serialize().hex()
         print(f'  the spend leaves a forger {lock.left:,} arrangements of its openings; the bound for it 2^{math.log2(lock.forgery_bound(lock.left)):.2f}')
         good, why, peak = model.run(lock.script, tx.inputs[0].witness[:-1], tx, 0, amount, legacy=False)
@@ -476,9 +550,19 @@ def legacy_search_how(lock, how=None):
     return how or legacy_four_solver.default_legacy_solver()
 
 
-def legacy_build_spend(lock, outpoint, outputs, log=print, how=None):
-    path = legacy_search_how(lock, how)
-    if path:
+def legacy_build_spend(lock, outpoint, outputs, log=print, how=None, pair=None):
+    path = None if pair else legacy_search_how(lock, how)
+    if pair:
+        seq, lt, sol, fig = hybrid.search_legacy(lock, outpoint, outputs, pair['gpu'], pair['cpu'], log=log,
+                                                 cpu_share=pair['cpu_share'], cpu_threads=pair['cpu_threads'])
+        s = fig['stage_seconds']
+        log(f'  found by {_pair_names(pair)} in {fig["seconds"]:.1f} s ({s[0]:.1f} s nonce, {", ".join(f"{x:.1f}" for x in s[1:])} '
+            f's subsets, by the clock here): {fig["nonce_tries"]:,} nonce tries, {", ".join(f"{x:,}" for x in fig["subset_tries"])} '
+            f'subset tries counted, each part up to its hit or its end; {fig["nonces"]} nonce(s) used up; the CPU build took '
+            f'{fig["cpu_share"]:.3f} of the ranks ({fig["share_from"]}); started '
+            f'{", ".join(f"{n} {k} time(s)" for n, k in fig["starts"].items())}; scalars {sol["pick"]}')
+        log(_not_counted(fig))
+    elif path:
         seq, lt, sol, fig = legacy_four_solver.search(lock, outpoint, outputs, path, log=log)
         s = fig['solver_seconds']
         log(f'  found by {os.path.basename(path)} in {fig["seconds"]:.1f} s ({s[0]:.1f} s nonce, '
@@ -508,6 +592,7 @@ def cmd_legacy_spend(a):
 def _build_legacy_spend(a, d):
     _require_mainnet_verifier(d['network'])
     if a.fee <= 0: sys.exit('--fee is in sats, above 0')
+    pair = _pair(a)
     lock = _load_legacy(d)
     fund_hex = open(a.funding).read().strip()
     output = a.output
@@ -522,7 +607,7 @@ def _build_legacy_spend(a, d):
     outputs = [(amt - a.fee, script_of_address(a.to, d['network']))]
     if outputs[0][0] < 546: sys.exit('the fee leaves too little to pay out')
     print(f'funding {fid}:{vout}, {amt:,} sats; paying {outputs[0][0]:,}, fee {a.fee:,}')
-    tx, _ = legacy_build_spend(lock, (fid, vout), outputs, how='python' if a.python else a.solver)
+    tx, _ = legacy_build_spend(lock, (fid, vout), outputs, how='python' if a.python else a.solver, pair=pair)
     raw = tx.serialize().hex()
     good, why, peak = model.run(lock.script, _scriptsig_stack(tx), tx, 0)
     c = check.consensus(raw, fund_hex, vout)
@@ -535,6 +620,7 @@ def _build_legacy_spend(a, d):
 
 
 def cmd_legacy_demo(a):
+    pair = _pair(a)
     lock = _new_legacy(a)
     print(f'lock: {_describe(lock)}')
     node = check.Node()
@@ -552,8 +638,9 @@ def cmd_legacy_demo(a):
         outputs = [(amt - 20_000, node.spk(node.addr))]
         how = 'python' if a.python else a.solver
         path = legacy_search_how(lock, how)
-        print(f'search: {os.path.basename(path) if path else "Python on every core"}')
-        tx, subs = legacy_build_spend(lock, (fid, vout), outputs, how=how)
+        if pair: print(f'search: hybrid, {_pair_names(pair)}')
+        else: print(f'search: {os.path.basename(path) if path else "Python on every core"}')
+        tx, subs = legacy_build_spend(lock, (fid, vout), outputs, how=how, pair=pair)
         raw = tx.serialize().hex()
         good, why, peak = model.run(lock.script, _scriptsig_stack(tx), tx, 0)
         print(f'spend: {len(raw) // 2:,} bytes, {len(_scriptsig_stack(tx))} items; model: {why}, peak stack {peak}; '
@@ -567,29 +654,81 @@ def cmd_legacy_demo(a):
         print('spend mined with generateblock:', node.call('getrawtransaction', tx.txid(), True, blk['hash'])['confirmations'] == 1)
         fig = tx.search_figures
         print(f'txid {tx.txid()}; sequence {tx.inputs[0].sequence}, locktime {tx.locktime}; search {fig["seconds"]:.1f} s, '
-              f'{fig["nonce_tries"] + sum(fig["subset_tries"]):,} tries')
+              f'{fig["nonce_tries"] + sum(fig["subset_tries"]):,} tries' + (' counted (hybrid: see above)' if pair else ''))
     finally:
         node.stop()
 
 
+def _hybrid_rates(r, pair, what):
+    """Prints the figures of hybrid.rate_p2wsh or hybrid.rates_legacy: for each search, each solver's rate alone, each
+    one's rate while the other runs, and the sum of those two. Returns {search: (GPU build, CPU build)}, the rates of
+    both at once."""
+    g, c = pair['gpu'], pair['cpu']
+    gn, cn = os.path.basename(g), os.path.basename(c)
+    w, per = max(len(gn), len(cn)), hybrid._per_second
+    print(f'{gn} and {cn} ({pair["cpu_threads"] or os.cpu_count()} threads): {what} on this machine [measured]')
+    out = {}
+    for name, row in r.items():
+        a, b = row['alone'], row['both']
+        ag, ac, bg, bc = per(a[g]), per(a[c]), per(b['gpu']), per(b['cpu'])
+        print(f'  {name}')
+        print(f'    each alone    {gn:<{w}} {ag:>14,.0f} tries a second ({a[g][0]:,} tries in {a[g][1]:.2f} s in the solver)')
+        print(f'                  {cn:<{w}} {ac:>14,.0f} tries a second ({a[c][0]:,} tries in {a[c][1]:.2f} s in the solver)')
+        print(f'    both at once  {gn:<{w}} {bg:>14,.0f} tries a second ({b["gpu"][0]:,} tries in {b["gpu"][1]:.2f} s in the solver, '
+              f'one run; {bg / ag:.0%} of its rate alone)')
+        if b['cpu']:
+            print(f'                  {cn:<{w}} {bc:>14,.0f} tries a second ({b["cpu"][0]:,} tries in {b["cpu"][1]:.2f} s in the solver, '
+                  f'{b["cpu_runs"]} run(s) inside that one, {b["covered"]:.0%} of its time; {bc / ac:.0%} of its rate alone)')
+        else:
+            print(f'                  {cn:<{w}} not measured: no run of it ended inside the run of {gn}; a longer run with --seconds')
+        print(f'                  {"sum":<{w}} {bg + bc:>14,.0f} tries a second: {(bg + bc) / ag:.2f} times {gn} alone, '
+              f'{(bg + bc) / max(ag, ac):.2f} times the faster of the two alone')
+        if b['gpu_start'] is not None:
+            print(f'                  {gn} took {b["gpu_start"]:.2f} s from its start to the start of its search')
+        out[name] = (bg, bc)
+    return out
+
+
 def cmd_p2wsh_rate(a):
     """The solver's rate for SegWit PQSB's lock on this machine, at level 80's lengths, and the expected time to sign at
-    every level."""
-    path = a.solver or solver.default_solver()
+    every level; then the same for the earlier lock with pins, at that rate, for a vault made before. With --hybrid: of
+    the GPU build and the CPU build, each alone and both at once (hybrid.rate_p2wsh)."""
+    pair = _pair(a)
+    if pair:
+        both = _hybrid_rates(hybrid.rate_p2wsh(p2wsh_tags.TagLock.level(80), pair['gpu'], pair['cpu'], a.seconds or 4.0,
+                                               pair['cpu_threads']), pair, 'the search of SegWit PQSB, on the lock of level 80,')
+        rate = sum(both['p2wsh'])
+        print(f'Expected time to sign on this machine with {_pair_names(pair)} [estimate: the expected tries at the sum of the '
+              'two rates measured at once]')
+        for b in sorted(p2wsh_tags.LEVELS):
+            t = p2wsh_tags.TagLock.level(b).owner_tries()
+            print(f'  level {b:<4} 2^{math.log2(t):.2f} tries: {estimates.when(t / rate)}')
+        print('A vault of the earlier lock with pins, at the same rate [estimate]')
+        for b in sorted(p2wsh_pins.LEVELS):
+            t = p2wsh_pins.PinLock.level(b).owner_tries()
+            print(f'  pins {b:<5} 2^{math.log2(t):.2f} tries: {estimates.when(t / rate)}')
+        return
+    path = a.solver or solver.segwit_solver(p2wsh_tags.TagLock.level(80), log=print, always=True)
     if not path or not os.path.exists(path): sys.exit('no solver: run solver/build.sh, or name one with --solver')
-    n, sec = solver.rate(p2wsh_pins.PinLock.level(80), path, a.seconds or 4.0)
+    n, sec = solver.rate(p2wsh_tags.TagLock.level(80), path, a.seconds or 4.0)
     print(f'{os.path.basename(path)}: the search of SegWit PQSB on this machine [measured, on the lock of level 80]')
     print(f'  {n / sec:>14,.0f} tries a second ({n:,} tries in {sec:.2f} s in the solver)')
     print(f'Expected time to sign on this machine with {os.path.basename(path)} [estimate: the expected tries at this rate]')
+    for b in sorted(p2wsh_tags.LEVELS):
+        t = p2wsh_tags.TagLock.level(b).owner_tries()
+        print(f'  level {b:<4} 2^{math.log2(t):.2f} tries: {estimates.when(t / (n / sec))}')
+    print('A vault of the earlier lock with pins, at the same rate [estimate]')
     for b in sorted(p2wsh_pins.LEVELS):
         t = p2wsh_pins.PinLock.level(b).owner_tries()
-        print(f'  level {b:<4} 2^{math.log2(t):.2f} tries: {estimates.when(t / (n / sec))}')
+        print(f'  pins {b:<5} 2^{math.log2(t):.2f} tries: {estimates.when(t / (n / sec))}')
 
 
 def cmd_legacy_rate(a):
     """The search's rates for the legacy lock on this machine, and the expected time to sign at every level: Python's on
     every core, or with --solver the solver's (legacy_four_solver.rates)."""
+    pair = _pair(a)
     lock = legacy_four.Lock.level(124)
+    if pair: return _legacy_rate_hybrid(lock, pair, a.quick, a.seconds)
     if a.solver: return _legacy_rate_solver(lock, a.solver, a.quick, a.seconds)
     r, W = legacy_four.rates(lock, seconds=a.seconds, tries=50_000 if a.quick else 200_000)
     print(f'Python search of the legacy lock with four components on this machine, {W} processes [measured]')
@@ -618,8 +757,38 @@ def _legacy_rate_solver(lock, path, quick=False, seconds=None):
         print(f'  level {b:<4} 2^{math.log2(sum(q)):.2f} tries: {estimates.when(sum(x / y for x, y in zip(q, rate)))}')
 
 
+def _legacy_rate_hybrid(lock, pair, quick=False, seconds=None):
+    """legacy rate --hybrid: the GPU build and the CPU build, each alone as legacy rate --solver measures it, and both
+    at once (hybrid.rates_legacy); then the part of a subset component's ranks the CPU build would take, and the
+    expected time to sign at every level."""
+    r = hybrid.rates_legacy(lock, pair['gpu'], pair['cpu'], 'quick' if quick or seconds else None, seconds, pair['cpu_threads'])
+    both = _hybrid_rates(r, pair, 'the search of the legacy lock with four components, on the lock of level 124,')
+    names = ('nonce', 'subset 1', 'subset 2', 'subset 3')
+    shares = [both[n][1] / sum(both[n]) for n in names[1:] if sum(both[n])]
+    if shares:
+        print('The part of a subset component\'s ranks for the CPU build at these rates (--cpu-share; a spend with --hybrid '
+              f'measures it again, on component 1): {", ".join(f"{x:.3f}" for x in shares)} [measured]')
+    rate = [sum(both[n]) for n in names]
+    print(f'Expected time to sign on this machine with {_pair_names(pair)} [estimate: the expected tries at the sums of the '
+          'rates measured at once; the solvers\' starts are not in it]')
+    for b in sorted(legacy_four.LEVELS):
+        q = legacy_four.Lock.level(b).figures()['tries']
+        print(f'  level {b:<4} 2^{math.log2(sum(q)):.2f} tries: {estimates.when(sum(x / y for x, y in zip(q, rate)))}')
+
+
 def _yes(v):
     return 'not built' if v is None else ('accepted' if v else 'REFUSED')
+
+
+def _hybrid_flags(s, share=False):
+    """--hybrid and the flags that go with it; --solver, which then names the GPU build, is the command's own."""
+    s.add_argument('--hybrid', action='store_true', help='a GPU build and a CPU build of the solver at once, each on its own '
+                                                         'part of the search (docs/hybrid.md); --solver then names the GPU build')
+    s.add_argument('--cpu-solver', help='with --hybrid: the CPU build; by default search_armsha_cpu, search_shani_cpu or search_cpu in solver/')
+    s.add_argument('--cpu-threads', type=int, help='with --hybrid: the threads of the CPU build; by default one a core')
+    if share:
+        s.add_argument('--cpu-share', type=float, help='with --hybrid: the part of each subset component\'s ranks the CPU build '
+                                                       'takes, from 0 to 1; by default measured at the start, both solvers at once')
 
 
 def main(argv=None):
@@ -637,11 +806,16 @@ def main(argv=None):
     s.add_argument('--fee', type=int, required=True); s.add_argument('--solver'); s.add_argument('--python', action='store_true')
     s.add_argument('--funding', help='the funding transaction as hex, for a check by the consensus library')
     s.add_argument('--low-fee', action='store_true', help='write a spend that pays under 1 sat/vB, which many nodes do not relay')
+    _hybrid_flags(s)
     s = w.add_parser('demo'); s.add_argument('--python', action='store_true')
     s.add_argument('--level', choices=P2WSH_LEVELS, default='80')
     s.add_argument('--real', action='store_true', help='the level\'s real lengths; without it every position at 59 bytes')
+    s.add_argument('--pins', action='store_true', help='the earlier lock with pins at this level: no longer made, still spent')
+    s.add_argument('--solver', help='the solver to search with; by default the one built in solver/')
+    _hybrid_flags(s)
     s = w.add_parser('rate'); s.add_argument('--solver', help='the solver to measure; by default the one built in solver/')
     s.add_argument('--seconds', type=float, help='run for about this long in the solver; 4 by default')
+    _hybrid_flags(s)
     l = sub.add_parser('legacy').add_subparsers(dest='sub', required=True)
     s = l.add_parser('new'); s.add_argument('file'); s.add_argument('--D', type=int, nargs='+')
     s.add_argument('--level', choices=LEGACY_LEVELS, default='124', help='the legacy lock with four components at this level (README)')
@@ -659,13 +833,16 @@ def main(argv=None):
                                       'output is the one spent. For a tool that asked about it before the spend')
     s.add_argument('--solver', help='the solver to search with; by default the one built in solver/')
     s.add_argument('--python', action='store_true', help='search in Python on every core')
+    _hybrid_flags(s, share=True)
     s = l.add_parser('rate'); s.add_argument('--solver', help='the solver\'s rates (legacy_four_solver.rates) instead of Python\'s')
     s.add_argument('--quick', action='store_true', help='fewer tries: a first look in seconds rather than minutes')
     s.add_argument('--seconds', type=float, help='run for about this long instead of a fixed number of tries')
+    _hybrid_flags(s)
     s = l.add_parser('demo'); s.add_argument('--D', type=int, nargs='+', default=[58])
     s.add_argument('--level', default='124')
     s.add_argument('--solver', help='the solver to search with; by default the one built in solver/')
     s.add_argument('--python', action='store_true', help='search in Python on every core, not with the solver')
+    _hybrid_flags(s, share=True)
     s = sub.add_parser('scan', help='the explorer\'s scanner (docs/explorer.md)'); scan.add_arguments(s)
     a = p.parse_args(argv)
     table = {('count', None): cmd_count, ('check-mainnet', None): cmd_check_mainnet,

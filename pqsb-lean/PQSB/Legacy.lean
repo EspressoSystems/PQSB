@@ -1,7 +1,7 @@
 /-
 Practical Quantum Safe Bitcoin: Lean 4 formalization.
 
-Section 7.2.2: adversarial acceptance probability for PQSB-legacy.
+Section 6.2.2: adversarial acceptance probability for PQSB-legacy.
 
 * "Thus all selections are fixed": the admissibility rules force the forger to use the honest
   signature's scalar in every slot and the honest auxiliary subsets. In the paper's terms the
@@ -23,7 +23,7 @@ open Finset
 
 /-! ### The selections are fixed -/
 
-/-- **Section 7.2.2, scalars.** The scalar index sets `I i` of the slots are pairwise
+/-- **Section 6.2.2, scalars.** The scalar index sets `I i` of the slots are pairwise
 disjoint, and the honest signature discloses one scalar `s i ∈ I i` per slot. A witness
 selects scalar entries `ℓ i` without reuse, taking `ℓ i` from the lists of slots up to
 `i`. Consider a selection all of whose openings are disclosed, so that every selected entry is
@@ -58,7 +58,7 @@ theorem scalar_selection_fixed {ι : Type*} {n : ℕ} (I : Fin n → Finset ι)
   funext i
   exact key i i rfl
 
-/-- **Section 7.2.2, auxiliary subsets.** The honest signature discloses the auxiliary subsets
+/-- **Section 6.2.2, auxiliary subsets.** The honest signature discloses the auxiliary subsets
 `X0 i`. A witness selects pairwise disjoint subsets `X i` of the required sizes, and at depth
 `i` the available openings come from `X0 0 ∪ ⋯ ∪ X0 i` (an earlier opening can be hashed
 forward). Then `X = X0`: "The required size forces `X₁ = X₁°`. Disjointness then forces
@@ -125,7 +125,7 @@ theorem card_legacyAccept_le (C : CurveData q E) (hq : q ≠ 2)
         rw [sum_const, card_univ, smul_eq_mul, mul_comm]
 
 open scoped Classical in
-/-- **Section 7.2.2, the term `(Q + 1) ∏_i (p_{D_i} + Δ_{D_i})` of the boxed bound** (the last
+/-- **Section 6.2.2, the term `(Q + 1) ∏_i (p_{D_i} + Δ_{D_i})` of the boxed bound** (the last
 term of Theorem 2 for PQSB-legacy).
 
 Fix the honest signature's disclosed scalars `s i` (the selections are fixed by

@@ -17,6 +17,9 @@
  *   sha256_compress_kw(s, kw)             a compression from the block's whole schedule with the round constants
  *                                         added, kw[i] = K[i] + W[i] (mode 8's shared blocks): the instructions take
  *                                         K + W as it is.
+ *
+ * tests/armsha_emulated.py checks all of them against hashlib and the build against Python, on an emulation of the
+ * instructions, where there is no ARM core; tests/armsha_asm.py reads the arm64 code a compiler makes of them.
  */
 #ifndef QSB_SHA256_ARMV8_H
 #define QSB_SHA256_ARMV8_H
@@ -27,27 +30,41 @@
 #error "QSB_ARM_SHA needs the SHA-256 instructions: compile for armv8-a+sha2 (on by default for Apple arm64)"
 #endif
 
-/* The schedule's next four words, from the four before them: W[i..i+3] from W[i-16..i-1]. */
+/* The schedule's next four words, from the four groups before them: W[i..i+3] from W[i-16..i-1]. */
 #define QSB_SHA_SCHED(m0, m1, m2, m3) vsha256su1q_u32(vsha256su0q_u32((m0), (m1)), (m2), (m3))
 
-/* Rounds 4q to 4q + 3 on (abcd, efgh) with the words in `msg`. */
-#define QSB_SHA_QUAD(abcd, efgh, msg, q) do {                               \
-        uint32x4_t wk_ = vaddq_u32((msg), vld1q_u32(K256 + 4 * (q)));       \
-        uint32x4_t abcd_ = (abcd);                                          \
+/* Rounds 4q to 4q + 3 on (abcd, efgh) with K + W of those rounds in `wk`. */
+#define QSB_SHA_QUAD_KW(abcd, efgh, wk) do {                                \
+        uint32x4_t wk_ = (wk), abcd_ = (abcd);                              \
         (abcd) = vsha256hq_u32((abcd), (efgh), wk_);                        \
         (efgh) = vsha256h2q_u32((efgh), abcd_, wk_);                        \
     } while (0)
 
-/* Rounds from quad q0 on, given the working variables and the first four groups of words of the schedule that the
- * rounds from 4 q0 need: m[k] holds W[4 (q0 + k) .. 4 (q0 + k) + 3] for q0 <= 3 when built from the block. */
-static inline void qsb_sha_rounds(uint32x4_t *abcd, uint32x4_t *efgh, uint32x4_t m0, uint32x4_t m1, uint32x4_t m2, uint32x4_t m3, int q0) {
-    /* m0..m3 are W[0..15] as four groups. The groups are advanced in place: after quad q, group q % 4 becomes the group
-     * of quad q + 4. */
-    uint32x4_t m[4] = {m0, m1, m2, m3};
-    for (int q = 0; q < 16; q++) {
-        if (q >= q0) QSB_SHA_QUAD(*abcd, *efgh, m[q & 3], q);
-        if (q < 12) m[q & 3] = QSB_SHA_SCHED(m[q & 3], m[(q + 1) & 3], m[(q + 2) & 3], m[(q + 3) & 3]);
-    }
+/* The sixteen quads of a compression, one after another. */
+#define QSB_SHA_QUADS(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
+
+/* The rounds from quad q0 on (q0 <= 4) on the working variables, with the block's 16 words in w0 .. w3, four groups
+ * of four. Quads 0 to 3 take the block's words as they are. From quad 4 on a group is made from the four before it, in
+ * place: for quad q, group q % 4 becomes W[4q .. 4q + 3].
+ *
+ * Written out quad by quad, with the working variables and the four groups in named variables, and always inlined:
+ * nothing is left to the compiler's choice to unroll a loop. As a loop of 16 turns over an array of the groups, indexed
+ * with q % 4, this was fast only where the compiler unrolled every turn. Where it did not, the groups stayed in memory
+ * and each turn loaded and stored them through a computed index: so clang 18 compiled it for arm64 at -O2 and at -O3
+ * alike. */
+#define QSB_SHA_QUAD(q, w) QSB_SHA_QUAD_KW(abcd, efgh, vaddq_u32((w), vld1q_u32(K256 + 4 * (q))))
+#define QSB_SHA_STEP(q, wa, wb, wc, wd) do { (wa) = QSB_SHA_SCHED((wa), (wb), (wc), (wd)); QSB_SHA_QUAD((q), (wa)); } while (0)
+static inline __attribute__((always_inline)) void qsb_sha_rounds(uint32x4_t *abcd_io, uint32x4_t *efgh_io, uint32x4_t w0, uint32x4_t w1,
+                                                                 uint32x4_t w2, uint32x4_t w3, int q0) {
+    uint32x4_t abcd = *abcd_io, efgh = *efgh_io;
+    if (q0 <= 0) QSB_SHA_QUAD(0, w0);
+    if (q0 <= 1) QSB_SHA_QUAD(1, w1);
+    if (q0 <= 2) QSB_SHA_QUAD(2, w2);
+    if (q0 <= 3) QSB_SHA_QUAD(3, w3);
+    QSB_SHA_STEP(4, w0, w1, w2, w3); QSB_SHA_STEP(5, w1, w2, w3, w0); QSB_SHA_STEP(6, w2, w3, w0, w1); QSB_SHA_STEP(7, w3, w0, w1, w2);
+    QSB_SHA_STEP(8, w0, w1, w2, w3); QSB_SHA_STEP(9, w1, w2, w3, w0); QSB_SHA_STEP(10, w2, w3, w0, w1); QSB_SHA_STEP(11, w3, w0, w1, w2);
+    QSB_SHA_STEP(12, w0, w1, w2, w3); QSB_SHA_STEP(13, w1, w2, w3, w0); QSB_SHA_STEP(14, w2, w3, w0, w1); QSB_SHA_STEP(15, w3, w0, w1, w2);
+    *abcd_io = abcd; *efgh_io = efgh;
 }
 
 __device__ void sha256_compress(uint32_t s[8], const uint32_t *m) {
@@ -75,38 +92,41 @@ __device__ void sha256_compress_from(uint32_t out[8], const uint32_t s[8], const
     vst1q_u32(out + 4, vaddq_u32(efgh, vld1q_u32(s + 4)));
 }
 
+/* The sixteen quads are written out here too, and the four states of sha256_compress_kw_x4 are named variables: as
+ * loops, with the states in arrays, clang 18 unrolled them at some levels of optimisation and not at others. */
+#define QSB_SHA_KW1(q) QSB_SHA_QUAD_KW(abcd, efgh, vld1q_u32(kw + 4 * (q)));
 __device__ void sha256_compress_kw(uint32_t s[8], const uint32_t *kw) {
     uint32x4_t abcd = vld1q_u32(s), efgh = vld1q_u32(s + 4);
     uint32x4_t abcd0 = abcd, efgh0 = efgh;
-    for (int q = 0; q < 16; q++) {
-        uint32x4_t wk = vld1q_u32(kw + 4 * q), abcd_ = abcd;
-        abcd = vsha256hq_u32(abcd, efgh, wk);
-        efgh = vsha256h2q_u32(efgh, abcd_, wk);
-    }
+    QSB_SHA_QUADS(QSB_SHA_KW1)
     vst1q_u32(s, vaddq_u32(abcd, abcd0));
     vst1q_u32(s + 4, vaddq_u32(efgh, efgh0));
 }
 
 /* sha256_compress_kw for n blocks in a row on four states at once: s[k] takes kw[0], .., kw[n - 1]. One state alone
  * leaves the instructions' units idle most of the time, since a round waits for the round before it; four states
- * take turns. The mirror of sha256_x86.h's function: not run and not timed on an ARM core yet. */
+ * take turns. The mirror of sha256_x86.h's function; run and timed on an Apple M3 (benchmarks/macbook-m3-hybrid.md). */
 #define QSB_SHA_KW_X4 1
+#define QSB_SHA_KW4(q) do {                                                                 \
+        const uint32x4_t wk4_ = vld1q_u32(k + 4 * (q));                                     \
+        QSB_SHA_QUAD_KW(abcd_0, efgh_0, wk4_); QSB_SHA_QUAD_KW(abcd_1, efgh_1, wk4_);       \
+        QSB_SHA_QUAD_KW(abcd_2, efgh_2, wk4_); QSB_SHA_QUAD_KW(abcd_3, efgh_3, wk4_);       \
+    } while (0);
 static inline void sha256_compress_kw_x4(uint32_t (*s)[8], const uint32_t (*kw)[64], uint32_t n) {
-    uint32x4_t abcd[4], efgh[4], abcd0[4], efgh0[4];
-    for (int k = 0; k < 4; k++) { abcd[k] = vld1q_u32(s[k]); efgh[k] = vld1q_u32(s[k] + 4); }
+    uint32x4_t abcd_0 = vld1q_u32(s[0]), efgh_0 = vld1q_u32(s[0] + 4), abcd_1 = vld1q_u32(s[1]), efgh_1 = vld1q_u32(s[1] + 4);
+    uint32x4_t abcd_2 = vld1q_u32(s[2]), efgh_2 = vld1q_u32(s[2] + 4), abcd_3 = vld1q_u32(s[3]), efgh_3 = vld1q_u32(s[3] + 4);
     for (uint32_t b = 0; b < n; b++) {
-        for (int k = 0; k < 4; k++) { abcd0[k] = abcd[k]; efgh0[k] = efgh[k]; }
-        for (int q = 0; q < 16; q++) {
-            uint32x4_t wk = vld1q_u32(kw[b] + 4 * q);
-            for (int k = 0; k < 4; k++) {
-                uint32x4_t abcd_ = abcd[k];
-                abcd[k] = vsha256hq_u32(abcd[k], efgh[k], wk);
-                efgh[k] = vsha256h2q_u32(efgh[k], abcd_, wk);
-            }
-        }
-        for (int k = 0; k < 4; k++) { abcd[k] = vaddq_u32(abcd[k], abcd0[k]); efgh[k] = vaddq_u32(efgh[k], efgh0[k]); }
+        const uint32_t *k = kw[b];
+        const uint32x4_t abcd0_0 = abcd_0, efgh0_0 = efgh_0, abcd0_1 = abcd_1, efgh0_1 = efgh_1;
+        const uint32x4_t abcd0_2 = abcd_2, efgh0_2 = efgh_2, abcd0_3 = abcd_3, efgh0_3 = efgh_3;
+        QSB_SHA_QUADS(QSB_SHA_KW4)
+        abcd_0 = vaddq_u32(abcd_0, abcd0_0); efgh_0 = vaddq_u32(efgh_0, efgh0_0);
+        abcd_1 = vaddq_u32(abcd_1, abcd0_1); efgh_1 = vaddq_u32(efgh_1, efgh0_1);
+        abcd_2 = vaddq_u32(abcd_2, abcd0_2); efgh_2 = vaddq_u32(efgh_2, efgh0_2);
+        abcd_3 = vaddq_u32(abcd_3, abcd0_3); efgh_3 = vaddq_u32(efgh_3, efgh0_3);
     }
-    for (int k = 0; k < 4; k++) { vst1q_u32(s[k], abcd[k]); vst1q_u32(s[k] + 4, efgh[k]); }
+    vst1q_u32(s[0], abcd_0); vst1q_u32(s[0] + 4, efgh_0); vst1q_u32(s[1], abcd_1); vst1q_u32(s[1] + 4, efgh_1);
+    vst1q_u32(s[2], abcd_2); vst1q_u32(s[2] + 4, efgh_2); vst1q_u32(s[3], abcd_3); vst1q_u32(s[3] + 4, efgh_3);
 }
 
 #endif

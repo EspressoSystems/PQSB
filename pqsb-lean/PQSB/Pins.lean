@@ -1,8 +1,8 @@
 /-
 Practical Quantum Safe Bitcoin: Lean 4 formalization.
 
-PQSB-segwit, the lock with pins (paper Sections `sec:pqsb-segwit`, `sec:pins`,
-`sec:segwit-params`, and the script of Appendix `app:script`).
+PQSB-segwit, earlier single-position-pin lock (`N = 79`, `h = 9`, `p = 4`; see Section 8.1
+and Appendix G; the current paper's 105-commitment multi-position pin lock is in `MultiPins.lean`).
 
 The script keeps the commitments that have not been used in a pool. Position `i` (from 0) takes
 one entry out of the pool. A pinned position (`i < p`) then takes out a second entry, the one

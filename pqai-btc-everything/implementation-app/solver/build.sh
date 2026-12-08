@@ -5,6 +5,11 @@
 #   search_armsha_cpu  on 64-bit ARM only: the CPU build with the SHA-256 instructions (sha256_armv8.h)
 #   search_shani_cpu   on x86-64 whose CPU has the SHA extensions: the CPU build with them (sha256_x86.h)
 #   search_metal       on Apple silicon: the same searches on the GPU through Metal (search.metal, metal_shim.h)
+#
+# The CPU builds are compiled with -O2 on every architecture. -O3 was measured on x86-64 (docs/opt-cpu.md, "-O2
+# against -O3"): what it gained it gained by unrolling loops that the source now unrolls itself, and it lost about a
+# tenth of mode 8 with 16 lanes in search_cpu. On 64-bit ARM neither level was measured. No -march: search_cpu runs
+# on every x86-64 CPU and picks its width when it starts.
 set -e
 cd "$(dirname "$0")"
 g++ -O2 -std=gnu++17 -x c++ -DQSB_HOST_BUILD -pthread -o search_cpu search.cu

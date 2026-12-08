@@ -2,7 +2,7 @@
 Practical Quantum Safe Bitcoin: Lean 4 formalization.
 
 Arithmetic behind resource counts: script bytes, counted operations, witness sizes, fees, and
-subset counts. For PQSB-legacy these are the numbers of Appendix D, Sections 8.2 and 8.4, and
+subset counts. For PQSB-legacy these are the numbers of Appendix C, Section 8.2, and
 Appendix E. For PQSB-segwit they are the numbers of an earlier lock without pins, with 90
 commitments and ten positions, and of its variant with 121 commitments and nine positions. Those
 numbers are not in the paper. These are plain integer identities, checked by evaluation. They
@@ -27,7 +27,7 @@ theorem segwit_nopins_bytes : 90 * 21 + 10 * 9 + 40 + 10 * 15 + 35 = 2205 := by 
 /-- Counted operations: exactly the 201-operation allowance. -/
 theorem segwit_nopins_ops : 10 * 5 + 40 + 10 * 11 + 1 = 201 := by norm_num
 
-/-- Without pins the operation count is `16h + ⌈(N-h)/2⌉ + 1` (Appendix C, "Resource counts").
+/-- Without pins the operation count is `16h + ⌈(N-h)/2⌉ + 1` (Section 7.3).
 Within the 201-operation budget it allows at most `N = 90` at `h = 10`, the layout of the earlier
 lock, and at most `N = 121` at `h = 9`. The paper states the second fact only. -/
 theorem segwit_nopins_max_commitments (N : ℕ) :
@@ -69,21 +69,21 @@ theorem segwit_nopins_nine_witness :
     ∧ 4 * 125 + 2 + 4652 = 5154
     ∧ (5154 + 3) / 4 = 1289 := by norm_num
 
-/-! ### PQSB-legacy (Appendix D) -/
+/-! ### PQSB-legacy (Appendix C) -/
 
 /-- "With `t₁ + t₂ + t₃ = 12`, the counted-operation total is
-`21 + ∑ (22 + 9 t_i) + t₁ = 195 + t₁`" (Appendix D.4). -/
+`21 + ∑ (22 + 9 t_i) + t₁ = 195 + t₁`" (Appendix C.4). -/
 theorem legacy_ops (t1 t2 t3 : ℕ) (h : t1 + t2 + t3 = 12) :
     21 + ((22 + 9 * t1) + (22 + 9 * t2) + (22 + 9 * t3)) + t1 = 195 + t1 := by omega
 
-/-- The initial stack has `21 + 3 ∑ t_i = 57` items (Appendix D.1). -/
+/-- The initial stack has `21 + 3 ∑ t_i = 57` items (Appendix C.1). -/
 theorem legacy_stack_items (t1 t2 t3 : ℕ) (h : t1 + t2 + t3 = 12) :
     21 + 3 * (t1 + t2 + t3) = 57 := by omega
 
-/-- The script size formula `447 + t₁ + 31 K + 21 ∑ N_i` of Appendix D.4. -/
+/-- The script size formula `447 + t₁ + 31 K + 21 ∑ N_i` of Appendix C.4. -/
 def legacyBytes (t1 K N0 N1 N2 N3 : ℕ) : ℕ := 447 + t1 + 31 * K + 21 * (N0 + N1 + N2 + N3)
 
-/-- Script sizes of the displayed parameter choices (Appendix D.4 and the table of Appendix E):
+/-- Script sizes of the displayed parameter choices (Appendix C.4 and the table of Appendix E):
 9,987 (124-bit main), 10,000 (132-bit), 9,995 (140-bit), 10,000 (alternative 132-bit), 6,998 and
 4,992 (smaller 124-bit choices; the last is three bytes below the formula). -/
 theorem legacy_script_sizes :
@@ -95,8 +95,8 @@ theorem legacy_script_sizes :
     ∧ legacyBytes 4 110 13 13 14 14 - 3 = 4992 := by
   simp [legacyBytes]
 
-/-- The depth constants of Appendix D.2 for the 124-bit main choice, with the values given in
-Appendix D.4: `U = 562`, the triples `(a_i, c_i, b_i)` are `(580, 449, 579)`, `(579, 484, 578)`,
+/-- The depth constants of Appendix C.2 for the 124-bit main choice, with the values given in
+Appendix C.4: `U = 562`, the triples `(a_i, c_i, b_i)` are `(580, 449, 579)`, `(579, 484, 578)`,
 `(578, 522, 577)`, and `C = 551`. -/
 theorem legacy_depths :
     let K := 206
@@ -115,12 +115,12 @@ theorem legacy_depths :
   decide
 
 /-- "The next boundary `Σ_i`, four places below it, has depth `H_i - t_i + 2 = H_{i+1} - 1`"
-(proof of Lemma 2 in Appendix D.3, the layout invariant), with `H_i = U + 2 + 3 (i - 1) - G_i`
+(proof of Lemma 2 in Appendix C.3, the layout invariant), with `H_i = U + 2 + 3 (i - 1) - G_i`
 and `G_{i+1} = G_i + t_i`. -/
 theorem legacy_boundary (U G t i : ℕ) (hi : 1 ≤ i) (hG : G + t ≤ U + 2 + 3 * (i - 1)) :
     (U + 2 + 3 * (i - 1) - G) - t + 2 = (U + 2 + 3 * i - (G + t)) - 1 := by omega
 
-/-- The scriptSig bound and spending size of Appendix D.4: 1,668 bytes and 1,795 vbytes for the
+/-- The scriptSig bound and spending size of Appendix C.4: 1,668 bytes and 1,795 vbytes for the
 124-bit main choice; 1,666 and 1,793 for the 140-bit choice; and the funding outputs of 9,998 and
 10,006 bytes. -/
 theorem legacy_scriptsig :
@@ -130,13 +130,13 @@ theorem legacy_scriptsig :
     ∧ 1666 + 84 + 43 = 1793
     ∧ 11 + 9987 = 9998 ∧ 11 + 9995 = 10006 := by norm_num
 
-/-- Commitments and peak stack sizes (Appendix D.4): `K + ∑ N_i` commitments and at most
+/-- Commitments and peak stack sizes (Appendix C.4): `K + ∑ N_i` commitments and at most
 `U + 55` stack items. -/
 theorem legacy_commitments :
     206 + (30 + 37 + 40 + 43) = 356 ∧ 562 + 55 = 617
     ∧ 230 + (28 + 29 + 30 + 28) = 345 ∧ (2 * 230 + 115) + 55 = 630 := by norm_num
 
-/-! ### Subset counts of PQSB-legacy (Section 8.2, Appendix E) -/
+/-! ### Subset counts of PQSB-legacy (Appendix E) -/
 
 theorem subset_counts_124 :
     Nat.choose 206 4 = 72867865 ∧ Nat.choose 202 4 = 67331650 ∧ Nat.choose 198 4 = 62117055 := by
@@ -147,9 +147,9 @@ theorem subset_counts_140 :
     ∧ Nat.choose 223 5 = 4392741639 := by
   decide +kernel
 
-/-! ### Fees at 2.3 sat/vbyte, rounded up (Section 8.4) -/
+/-! ### Fees at 2.3 sat/vbyte, rounded up (Section 8.2) -/
 
-/-- `⌈23 n / 10⌉` satoshis for `n` bytes. In Section 8.4: 99 for the 43-byte P2WSH output, and
+/-- `⌈23 n / 10⌉` satoshis for `n` bytes. In Section 8.2: 99 for the 43-byte P2WSH output, and
 for PQSB-legacy 22,996 for 9,998 bytes and 4,129 for 1,795 vbytes. Not in the paper: 2,698 for
 the 1,173 vbytes of the lock without pins, and 2,965 for the 1,289 vbytes of its nine-position
 variant. -/

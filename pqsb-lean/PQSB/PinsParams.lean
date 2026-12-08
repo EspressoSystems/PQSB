@@ -1,9 +1,10 @@
 /-
 Practical Quantum Safe Bitcoin: Lean 4 formalization.
 
-PQSB-segwit, the lock with pins: numerical bounds for secp256k1 (paper Section
-`sec:segwit-params`, Appendix `app:shared`, last paragraph) and the resource arithmetic of
-Appendix `app:script`.
+PQSB-segwit, general arrangement-based secp256k1 forgery bounds (`arranged_secp`, `arrNum`,
+used by both `PinsLevel91.lean` and `MultiPins.lean`) together with numerical targets for the
+earlier single-position-pin layout (`N = 79`, `h = 9`, `p = 4`, `μ = 120`; see Section 8.1 and
+Appendix G). The current paper's 105-commitment multi-position pin lock is in `MultiPins.lean`.
 
 As in `Params.lean`, all evaluations are exact integer computations checked by the Lean kernel.
 A statement such as `α ≈ 2^(-88.093)` is certified as `2^(-88.094) < α < 2^(-88.093)`, written

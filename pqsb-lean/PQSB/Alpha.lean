@@ -7,7 +7,7 @@ the counting results:
 * independent digest pairs (Section 5.2.4): `α ≤ h! ∏ (p_ℓ + Δ_ℓ)`;
 * digests shared between neighboring positions (Section 5.2.4, "Reusing transaction hashes",
   and Appendix B), with the factor `h!`, as in the PQSB-segwit lock without pins;
-* fixed selections, as in PQSB-legacy (Section 7.2.2): `∏ (p_{D_i} + Δ_{D_i})`.
+* fixed selections, as in PQSB-legacy (Section 6.2.2): `∏ (p_{D_i} + Δ_{D_i})`.
 -/
 module
 
@@ -72,7 +72,7 @@ theorem relaxed_alpha_independent (hq : q ≠ 2)
   exact card_assignable_le _ _ fun ℓ j => lemma1_card C hq hfr hneg (D ℓ) (s j) (y0 ℓ) (y1 ℓ)
 
 open scoped Classical in
-/-- **Section 7.2.2, PQSB-legacy:** with the selections fixed and independent canonical digest
+/-- **Section 6.2.2, PQSB-legacy:** with the selections fixed and independent canonical digest
 pairs for the slots, "Lemma 1 therefore gives `α_i ≤ p_{D_i} + Δ_{D_i}`" and a candidate
 passes all slots with probability at most `∏_i (p_{D_i} + Δ_{D_i})`. There is no
 assignment factor. In counting form, at most `∏_i accCount (D i)` of the `(q²)^k` digest-pair
