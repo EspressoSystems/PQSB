@@ -180,8 +180,9 @@ class PinLock(p2wsh.Lock):
         return self.assign(cand)
 
     def witness(self, tx, amount, sol):
-        """The witness of a spend. Refuses a solution whose pins cannot be met, and one that leaves a forger more
-        arrangements than `cutoff`: the bound of a level holds for a spend within the cutoff only."""
+        """The witness of a spend. Refuses a solution whose pins cannot be met, one that leaves a forger more
+        arrangements than `cutoff`, and one that does not pass at a position: the bound of a level holds for a 
+        spend within the cutoff only."""
         dig = self.digests(tx, amount)
         got = picks(self.n, self.k, [j for j, _ in sol])
         if not got: raise ValueError('the pins of this solution cannot be met')
@@ -191,7 +192,10 @@ class PinLock(p2wsh.Lock):
             raise ValueError(f'this solution leaves a forger {self.left} arrangements, more than the cutoff of {self.cutoff}')
         groups = []
         for i, (j, e) in enumerate(sol):
-            T, A, B = pr.items(dig[i + 1], dig[i], self.s[j], e)
+            got = pr.items(dig[i + 1], dig[i], self.s[j], e)
+            if got is None or  len(got[0]) != self.D[i]:
+                raise ValueError(f'this solution does not pass at position {i}')
+         T, A, B = got
             groups.append(([self.tags[tags[i]]] if i < self.k else []) + [T, A, self.openings[j], B, encode_num(idx[i])])
         last = ecc.der(*ecc.sign(self.key, dig[-1]))
         return [last] + [x for g in reversed(groups) for x in g] + [self.script]
