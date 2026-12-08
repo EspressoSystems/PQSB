@@ -135,6 +135,10 @@ def p2wsh_spends():
     w = tx.inputs[0].witness
     good, why, _ = model.run(lock.script, w[:-1], tx, 0, amount, legacy=False)
     test('found by Python, accepted by the model', good, f'{tries} tries; {why}')
+    try:
+        lock.witness(tx, amount, [(sol[0][0], -sol[0][1])] + sol[1:]); refused = False
+except ValueError: refused = True
+test('refused: a solution with a sign flipped is not built into a witness', refused)
     test('relay rules hold', not model.p2wsh_relay_rules(w))
     c = check.consensus(tx.serialize().hex(), fund.serialize().hex(), 0)
     (skip if c is None else test)('accepted by Bitcoin Core\'s consensus library', *(('verifier/ not built',) if c is None else (c,)))
