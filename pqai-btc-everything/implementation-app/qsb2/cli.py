@@ -298,6 +298,13 @@ def cmd_p2wsh_new(a):
     print(f'fund once: {p2wsh_address(a.network, lock.script)}')
 
 
+def _p2wsh_destination(lock, network, to):
+    destination = script_of_address(to, network)
+    if destination == b'\x00\x20' + hashlib.sha256(lock.script).digest():
+        raise SystemExit('not written: --to is this lock\'s own address; a lock can be spent only once')
+    return destination
+
+
 def _pair(a):
     """The two solvers of --hybrid and its settings (dict: gpu, cpu, cpu_share, cpu_threads), or None without it. The
     flags that only mean something with --hybrid are refused without it, so that none is passed over in silence."""
@@ -331,9 +338,10 @@ def _not_counted(fig):
 def p2wsh_build_spend(lock, network, outpoint, amount, to, fee, how=None, log=print, pair=None):
     txid, vout = outpoint.split(':')
     out = amount - fee
-    if out < dust(script_of_address(to, network)): raise SystemExit('the fee leaves too little to pay out')
+    destination = _p2wsh_destination(lock, network, to)
+    if out < dust(destination): raise SystemExit('the fee leaves too little to pay out')
     tx = Tx(2, 0); tx.inputs.append(Input(txid, int(vout)))
-    tx.outputs.append((out, script_of_address(to, network)))
+    tx.outputs.append((out, destination))
     if pair:
         sol, fig = hybrid.search_p2wsh(lock, tx, amount, pair['gpu'], pair['cpu'], log=log, cpu_threads=pair['cpu_threads'])
         by = ', '.join(f'{n} {t:,}, started {fig["runs"][n]} time(s)' for n, t in fig['tries_by'].items())
@@ -387,8 +395,9 @@ def _build_p2wsh_spend(a, d):
     if p2wsh_tags.kind_of(lock) != 'tags':
         print(f'{a.file}: an earlier SegWit PQSB lock ({_p2wsh_words(lock)}): no longer made, spent as before')
     _p2wsh_coin(a, lock)
+    destination = _p2wsh_destination(lock, d['network'], a.to)
     pair = _pair(a)
-    most = lock.spend_vsize(script_of_address(a.to, d['network'])) if hasattr(lock, 'spend_vsize') else 0   # before the search,
+    most = lock.spend_vsize(destination) if hasattr(lock, 'spend_vsize') else 0   # before the search,
     if a.fee < most - 1 and not a.low_fee: sys.exit(_low_fee(a.fee, most))                                   # which can be long
     tx = p2wsh_build_spend(lock, d['network'], a.outpoint, a.amount, a.to, a.fee, 'python' if a.python else a.solver, pair=pair)
     good, why, _ = model.run(lock.script, tx.inputs[0].witness[:-1], tx, 0, a.amount, legacy=False)

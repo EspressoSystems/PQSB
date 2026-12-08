@@ -108,6 +108,31 @@ class SpendTests(unittest.TestCase):
         cli._sign_once(self.args, lambda *_: DummyTx())
         self.assertTrue(self.out.is_file())
 
+    def test_p2wsh_command_refuses_to_pay_its_own_lock_before_search(self):
+        from qsb2 import tx as txm
+        lock = app.LOCKS['segwit'].level(64)
+        self.lock.write_text(json.dumps(app.MODES['segwit'].to_json(lock, 'regtest')))
+        self.args = SimpleNamespace(file=str(self.lock), funding=None, outpoint='11' * 32 + ':0',
+                                    amount=100_000, fee=1_000, to=txm.p2wsh_address('regtest', lock.script))
+        with patch.object(cli, 'p2wsh_build_spend') as search:
+            with self.assertRaisesRegex(SystemExit, "lock's own address"):
+                cli.cmd_p2wsh_spend(self.args)
+            search.assert_not_called()
+        self.assertIsNone(json.loads(self.lock.read_text()).get('spent_by'))
+        self.assertFalse(self.out.exists())
+
+    def test_p2wsh_build_spend_refuses_its_own_lock_before_search(self):
+        from qsb2 import tx as txm
+        lock = SimpleNamespace(script=b'\x51', search=Mock())
+        own = txm.p2wsh_address('regtest', lock.script)
+        with patch.object(cli.hybrid, 'search_p2wsh') as paired:
+            for pair in (None, {'gpu': 'gpu', 'cpu': 'cpu'}):
+                with self.assertRaisesRegex(SystemExit, "lock's own address"):
+                    cli.p2wsh_build_spend(lock, 'regtest', '11' * 32 + ':0', 100_000, own, 1_000,
+                                          how='python', pair=pair)
+            paired.assert_not_called()
+        lock.search.assert_not_called()
+
 
 class BusyFileTests(unittest.TestCase):
     """Windows refuses a rename onto a file another program holds open: the write waits for it to let go."""
@@ -324,6 +349,19 @@ class WalletTests(unittest.TestCase):
         t = txm.Tx(2, 0); t.inputs.append(txm.Input(txid * 32, 0)); t.outputs += [(v, script) for v in sats]
         (folder / app.FILES['funding']).write_text(t.serialize().hex() + '\n')
         return t
+
+    def test_app_refuses_own_vault_destination_before_queuing_spend(self):
+        from qsb2 import tx as txm
+        self.vault(self.a)
+        own = app.vault_address()
+        t = self.funding(self.a, txm.script_of_address(own, 'regtest'), 100_000)
+        (self.a / app.FILES['outpoint']).write_text(f'{t.txid()}:0 100000\n')
+        other = txm.segwit_address('regtest', 0, bytes(20))
+        self.assertEqual(app.pay_to(other), other)
+        with patch.object(app, 'run_job') as queue:
+            with self.assertRaisesRegex(app.FieldError, "vault's own address"):
+                app.api_spend({'to': own, 'fee_rate': 2})
+            queue.assert_not_called()
 
     def test_a_sound_vault_has_no_problem_and_its_secrets_file_is_opened_once(self):
         self.assertEqual(app.state()['problem'], '')                        # no vault in the folder yet
