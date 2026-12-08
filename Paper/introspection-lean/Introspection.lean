@@ -8,3 +8,5 @@ import Introspection.Script.Signer
 import Introspection.Script.Toy
 import Introspection.Malleable.CommitReveal
 import Introspection.Malleable.CommitRevealExample
+import Introspection.Malleable.HashChain
+import Introspection.Malleable.HashChainExample

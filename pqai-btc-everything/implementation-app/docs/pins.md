@@ -1,9 +1,14 @@
-# SegWit PQSB: the P2WSH lock with pins
+# SegWit PQSB: the earlier P2WSH lock, with pins
 
-SegWit PQSB's lock. It is the P2WSH lock of [`p2wsh.md`](p2wsh.md), the first SegWit PQSB, with pins: the same gates,
-digests, search and solver jobs, fewer commitments, and four pinned positions. The lock without pins is no longer
-built; its mainnet spends are still checked by `check-mainnet`. `p2wsh new`, `p2wsh spend`, `p2wsh demo` and the PQSB
-builder all make this lock. One lock of level 88 was funded and spent on mainnet (below).
+**This lock is no longer made.** SegWit PQSB's lock is now the lock with tags over groups ([`tags.md`](tags.md)),
+which needs 6.9 to 20 times fewer signer's tries at the level of the same name. A lock with pins that is already
+funded is spent as before: `p2wsh spend` and the PQSB builder load its `LOCK.json` as the lock it is, with the figures
+below, and `p2wsh demo --pins` runs it on regtest ([`tags.md`](tags.md), "Locks made before"). The rest of this page
+describes the lock with pins as it was shipped.
+
+It is the P2WSH lock of [`p2wsh.md`](p2wsh.md), the first SegWit PQSB, with pins: the same gates, digests, search and
+solver jobs, fewer commitments, and four pinned positions. The lock without pins was dropped before it; its mainnet
+spends are still checked by `check-mainnet`. One lock with pins of level 88 was funded and spent on mainnet (below).
 
 Marks: **[tested]** ran through the model of the script and Bitcoin Core's consensus library; **[counted]** comes from a
 formula or from counting simulated spends; **[measured]** ran on the machine named, with a node; **[estimated]** comes
@@ -36,9 +41,13 @@ operation.
 |---|---|---|---|---|---|---|---|
 | 64 | 9 | 79 | 4 | 58, then eight of 59 | 1,985 bytes, 201 operations | 2^-64.09 | 2^15.79 |
 | 72 | 9 | 79 | 4 | 57, then eight of 59 | 1,985 bytes, 201 operations | 2^-72.09 | 2^23.79 |
+| 77 | 8 | 99 | 5 | 56, then seven of 59 | 2,402 bytes, 201 operations | 2^-77.42 | 2^28.11 |
+| 79 | 8 | 88 | 6 | 56, then seven of 59 | 2,176 bytes, 201 operations | 2^-79.00 | 2^29.79 |
 | 80 | 9 | 79 | 4 | 56, then eight of 59 | 1,985 bytes, 201 operations | 2^-80.09 | 2^31.79 |
+| 85 | 8 | 99 | 5 | 55, then seven of 59 | 2,402 bytes, 201 operations | 2^-85.42 | 2^36.11 |
 | 87 | 8 | 88 | 6 | 55, then seven of 59 | 2,176 bytes, 201 operations | 2^-87.00 | 2^37.79 |
 | 88 | 9 | 79 | 4 | 55, then eight of 59 | 1,985 bytes, 201 operations | 2^-88.09 | 2^39.79 |
+| 93 | 8 | 99 | 5 | 54, then seven of 59 | 2,402 bytes, 201 operations | 2^-93.42 | 2^44.11 |
 | 95 | 8 | 88 | 6 | 55, 58, then six of 59 | 2,176 bytes, 201 operations | 2^-95.00 | 2^45.79 |
 
 The table is a subset of the possible settings: the search below finds many layouts within P2WSH's limits, and these
@@ -49,7 +58,13 @@ up to 127 commitments, and recomputed here with this repository's formulas. Leve
 change only the lengths: a byte less at a position is 8 bits more for the forger and 8 more for the signer. Levels 87
 and 95 come from the same search, rerun here over every length of 55 to 59 bytes: 8 positions, 88 commitments and 6
 pins leave a forger 2 arrangements, (8 - 6)!, and give about a bit less than 88 and 96 for a quarter of the tries.
-95% of the signer's solutions stay within that cutoff (`sample(88, 8, 6)`: 0.947; 0.952 for 79, 9, 4). A spend of
+95% of the signer's solutions stay within that cutoff (`sample(88, 8, 6)`: 0.947; 0.952 for 79, 9, 4). Level 79
+has the layout of 87 and 95 at 56 bytes. Levels 77, 85 and 93 come from a search over 5 to 12 positions and 0 to 8
+pins, each with the most commitments that 201 operations and 3,600 bytes allow: 8 positions, 99 commitments and 5
+pins leave 6 arrangements, (8 - 5)!, and 97% of the solutions stay within them (`sample(99, 8, 5)`: 0.967 over
+20,000). The forger's work over the signer's is 2^49.3 for this layout and 2^49.2 for 88 and 6 pins, against 2^48.3
+for 79 and 4. At 95 two layouts tie: 55, 58, then six of 59, and 54, then seven of 59, have the same bound, the same
+tries and the same script size; the first is kept, as earlier releases built it. A spend of
 this layout at test lengths, 59 bytes at every position, had 48 witness items and 1,077 vB; at the real lengths it is
 4 or 5 witness bytes shorter. Level 96 (9 positions, 55, 58, then seven of 59; 2^47.79 tries) is no longer built. For
 comparison, the lock without pins asked the signer for 2^37.89 tries at level 80 and 2^45.89 at level 88. Its levels
@@ -57,7 +72,7 @@ comparison, the lock without pins asked the signer for 2^37.89 tries at level 80
 
 * **The bound.** `PinLock.forgery_bound`: the first term of the bound of `p2wsh.md` with the arrangements a spend
   leaves in the place of h!, and the second term unchanged. A spend of these levels is published only if it leaves
-  the fewest arrangements there can be, 5! = 120.
+  the fewest arrangements there can be: 5! = 120 with 4 pins, 3! = 6 with 5, 2! = 2 with 6.
 * **The signer.** `PinLock.owner_tries`: each position chooses among the commitments left, less those that a pin
   below it needs. About 95% of the solutions leave 120 arrangements; the others leave 240 or more and are dropped. The
   figures above include that (`KEPT`).
@@ -76,8 +91,9 @@ comparison, the lock without pins asked the signer for 2^37.89 tries at level 80
   tags exchanged, with the tag of a gate's own opening, with the tag of another entry, and with a pinned index moved.
 * The spend on mainnet, from its two transactions alone (see "On mainnet" below).
 
-`tests/run.py` checks every level's figures and lock files, and `tests/run.py --regtest` runs `p2wsh demo` at test
-lengths, with the solver and in Python, and at level 64's real lengths. **[tested]**
+`tests/run.py` checks every level's figures, `tests/tags.py` that its lock files are still loaded and spent, and
+`tests/run.py --regtest` runs `p2wsh demo --pins` at test lengths, in Python at the layout of level 87, and at level
+64's real lengths. **[tested]** before the lock with tags; the `--pins` runs on regtest were not rerun since.
 
 Spends at level 80's real lengths, found by the solver's CPU build on 4 cores of a cloud machine, each accepted by the
 model and the consensus library and refused with one satoshi less: see the table below. **[tested]**
@@ -220,16 +236,20 @@ tries.
 * **[open] Levels 64 and 72** keep the layout of 80 and 88 with other lengths. Their figures are counted and
   tested; level 64 was spent on regtest at its real lengths (`tests/run.py --regtest`), 72 was not.
 * **[open] Levels 87 and 95**, 8 positions and 6 pins. Their figures are counted and tested, and the layout was spent
-  on regtest at test lengths (`p2wsh demo --level 87` in `tests/run.py --regtest`); neither was spent at its real
+  on regtest at test lengths (`p2wsh demo --pins --level 87` in `tests/run.py --regtest`); neither was spent at its real
   lengths. Nobody has reviewed the bound with 6 pins.
+* **[open] Levels 77, 79, 85 and 93.** Their figures are counted and tested here (`tests/pins.py`, `tests/run.py`); none
+  was spent at its real lengths in this repository.
 
 ## Run
 
 ```sh
 python3 tests/pins.py                                    # the tests, a minute
-python3 -m qsb2 p2wsh demo                               # regtest, test lengths
-python3 -m qsb2 p2wsh demo --level 64 --real             # regtest, level 64's lengths: a second on a CPU
-python3 -m qsb2 p2wsh demo --level 80 --real             # level 80's lengths, found by the solver
-python3 -m qsb2 p2wsh demo --level 88 --real             # level 88's: minutes on a GPU, hours on a CPU
-python3 -m qsb2 p2wsh new lock.json --level 80           # a lock to fund; then p2wsh spend, as in the README
+python3 -m qsb2 p2wsh demo --pins                        # regtest, test lengths
+python3 -m qsb2 p2wsh demo --pins --level 64 --real      # regtest, level 64's lengths: a second on a CPU
+python3 -m qsb2 p2wsh demo --pins --level 80 --real      # level 80's lengths, found by the solver
+python3 -m qsb2 p2wsh demo --pins --level 88 --real      # level 88's: minutes on a GPU, hours on a CPU
+python3 -m qsb2 p2wsh spend lock.json ...                # a lock with pins made before, spent as in the README
 ```
+
+`p2wsh new` no longer makes this lock: it makes the lock with tags ([`tags.md`](tags.md)).

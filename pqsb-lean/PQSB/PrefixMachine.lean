@@ -1,16 +1,18 @@
 /-
 Practical Quantum Safe Bitcoin: Lean 4 formalization.
 
-A restricted model of the Script interpreter for the prefix of the PQSB-segwit witness script:
-the part of `script_of(..., gates=True)` in `qsb2/p2wsh_pins.py` from its start to the first
-`OP_OVER`, which takes each position's commitments out of the pool and checks the openings and
-tags (paper Appendix C, PQSB-segwit implementation). Stack elements are byte strings and the top
-of the stack is the head of the list. Only the instructions of the prefix are modelled: pushes,
-`OP_PICK`, `OP_ROLL`, `OP_ADD`, `OP_HASH160`, `OP_RIPEMD160`, `OP_EQUALVERIFY`, `OP_DROP` and
-`OP_2DROP`. Script numbers are accepted only in their shortest nonnegative form of at most four
-bytes (`decode_canonical`). `HASH160` and `RIPEMD160` are arbitrary functions with 20-byte
-results; nothing else is assumed about them. The model is not Bitcoin Core's interpreter, and
-nothing is proved here about that interpreter.
+A restricted model of the Script interpreter for the prefix of the witness script of the earlier
+single-position-pin PQSB-segwit layouts: the part of `script_of(..., gates=True)` in
+`qsb2/p2wsh_pins.py` from its start to the first `OP_OVER`, which takes each position's
+commitments out of the pool and checks the openings and tags (Appendix C of earlier versions of
+the paper; the current paper measures these layouts in Section 8.1). The 113-commitment lock of
+`qsb2/p2wsh_tags.py` (`MultiPins113.lean`) is a different script, not covered here. Stack
+elements are byte strings and the top of the stack is the head of the list. Only the
+instructions of the prefix are modelled: pushes, `OP_PICK`, `OP_ROLL`, `OP_ADD`, `OP_HASH160`,
+`OP_RIPEMD160`, `OP_EQUALVERIFY`, `OP_DROP` and `OP_2DROP`. Script numbers are accepted only in
+their shortest nonnegative form of at most four bytes (`decode_canonical`). `HASH160` and
+`RIPEMD160` are arbitrary functions with 20-byte results; nothing else is assumed about them.
+The model is not Bitcoin Core's interpreter, and nothing is proved here about that interpreter.
 -/
 module
 

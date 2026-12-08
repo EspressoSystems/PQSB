@@ -17,9 +17,10 @@ sys.dont_write_bytecode = True
 LEAN = Path(__file__).resolve().parents[1]
 APP = LEAN.parent / "pqai-btc-everything" / "implementation-app"
 TARGET = LEAN / "PQSB" / "PrefixCertificates.lean"
-# (commitments, positions, pins, byte limits of the positions); the limits only shape the part
-# of the script after the prefix. 79/9/4 is LEVELS[80], 88/8/6 is LEVELS[95], and 110/8/4 is the
-# 91-bit lock.
+# (commitments, positions, pins, byte limits of the positions) of the single-position-pin lock;
+# the limits only shape the part of the script after the prefix. 79/9/4 is LEVELS[80], 88/8/6 is
+# LEVELS[95], and 110/8/4 is the 91-bit lock of PinsLevel91.lean. The layout 99/8/5 of
+# LEVELS[77, 85, 93] is not among them.
 LAYOUTS = (
     (79, 9, 4, (56,) + (59,) * 8),
     (88, 8, 6, (55, 58) + (59,) * 6),

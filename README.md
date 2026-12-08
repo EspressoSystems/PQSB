@@ -12,13 +12,15 @@ formalization of its mathematical results. The paper builds two instances of pra
   that level was mined on mainnet in block 978,560.
 * **A tradeoff between signing time and forgery resistance.** Raising Legacy PQSB's forgery target to about 132 bits
   requires about 2^35.2 signing trials: about 9 s expected on one RTX 5090, where three spends on the build before
-  took 8 to 20 s, and about 12 minutes on the M3's GPU. Legacy PQSB comes at seven levels, from 92 to 140 bits, and SegWit PQSB at
-  six, from 64 to 95.
+  took 8 to 20 s, and about 12 minutes on the M3's GPU. SegWit PQSB makes the same trade: at 88 bits it requires
+  about 2^35.5 trials, about 9 s on one RTX 5090 and about 6 minutes on the M3. Legacy PQSB comes at seven levels,
+  from 92 to 140 bits, and SegWit PQSB at ten, from 64 to 95.
 * **SegWit compatibility with mempool propagation.** SegWit PQSB fits the standard P2WSH relay limits, so any node
-  relays its spends. At an 80-bit classical forgery target it requires
-  about 2^31.8 signing trials: about a second on one RTX 5090, where ten regtest spends took 0.09 to 2.21 s, and about
-  72 s on the M3's GPU, where two spends took 75 and 78 s. A spend at 91 bits was mined on mainnet in block 978653, and one at 88 bits was mined on mainnet in block 978,542;
-  One at 80 bits in block 978,456.
+  relays its spends. At an 80-bit classical forgery target it requires about 2^27.5 signing trials: about 0.03 s
+  expected on one RTX 5090, at 5.4 billion tries a second, and about 1.3 s on a MacBook M3 running its GPU and CPU
+  cores together (`--hybrid`, 141 million tries a second), where three regtest spends took 1 to 2 s. Spends of the
+  earlier SegWit locks were mined on mainnet: one at 91 bits in block 978,653, one at 88 bits in block 978,542 and
+  one at 80 bits in block 978,456.
 
 The level tables below give each setting's figures, and [`BENCHMARKS.md`](pqai-btc-everything/BENCHMARKS.md) what was
 measured and what is estimated. Computation costs are separate from Bitcoin transaction fees.
@@ -135,28 +137,41 @@ most 2^-level a try. The signer's tries are the expected tries to find a spend. 
 rates the optimised solvers of `implementation-app/` measured on each machine; [`BENCHMARKS.md`](pqai-btc-everything/BENCHMARKS.md)
 gives the measured spends, most of which ran on the builds before.
 
-**SegWit PQSB: the P2WSH lock with pins** ([`docs/pins.md`](pqai-btc-everything/implementation-app/docs/pins.md)).
-The spend is standard: any node relays it.
+**SegWit PQSB: the P2WSH lock with tags over groups**
+([`docs/tags.md`](pqai-btc-everything/implementation-app/docs/tags.md)). The spend is standard: any node relays it.
 
-The table is a subset of the possible settings: a search over 7 to 10 positions, 1 to 6 pins and up to 127
-commitments finds many layouts within P2WSH's limits, and these are some of those that need the fewest tries for
-their level. Levels 87 and 95 use 8 positions and 6 pins: about a bit below 88 and 96, for a quarter of the tries.
+A tag covers a group of two or three positions, and a spend is published only if it leaves a forger at most the cap
+of arrangements. The table is a subset of the possible settings: for each level, the layout with the fewest signer's
+tries within half a bit of the bound, from a search over 2 to 4 groups, 7 to 10 positions and caps 1 to 6.
 
-| level | positions | commitments | pins | lengths of T | bytes | signer's tries | RTX 5090 | MacBook M3, GPU | 4 x86 cores |
-|---|---|---|---|---|---|---|---|---|---|
-| 64 | 9 | 79 | 4 | 58, 8 × 59 | 1,985 | 2^15.79 | under a second | under a second | under a second |
-| 72 | 9 | 79 | 4 | 57, 8 × 59 | 1,985 | 2^23.79 | under a second | under a second | under a second |
-| 80 | 9 | 79 | 4 | 56, 8 × 59 | 1,985 | 2^31.79 | under a second | 73 s | 88 s |
-| 87 | 8 | 88 | 6 | 55, 7 × 59 | 2,176 | 2^37.79 | 59 s | 77 min | 94 min |
-| 88 | 9 | 79 | 4 | 55, 8 × 59 | 1,985 | 2^39.79 | 4 min | 5.2 hours | 6.3 hours |
-| 95 | 8 | 88 | 6 | 55, 58, 6 × 59 | 2,176 | 2^45.79 | 4.2 hours | 14 days | 17 days |
+| level | positions | commitments | cap | lengths of T | bytes | signer's tries | RTX 5090 | MacBook M3, GPU | MacBook M3, CPU build | 4 x86 cores |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 64 | 8 | 113 | 1 | 58, 7 × 59 | 2,686 | 2^11.46 | under a second | under a second | under a second | under a second |
+| 72 | 8 | 113 | 1 | 57, 7 × 59 | 2,686 | 2^19.46 | under a second | under a second | under a second | under a second |
+| 77 | 9 | 82 | 4 | 57, 8 × 59 | 2,036 | 2^24.90 | under a second | under a second | under a second | under a second |
+| 79 | 8 | 113 | 2 | 56, 7 × 59 | 2,686 | 2^26.99 | under a second | 2 s | 2 s | 3 s |
+| 80 | 8 | 113 | 1 | 56, 7 × 59 | 2,686 | 2^27.46 | under a second | 3 s | 2 s | 4 s |
+| 85 | 9 | 82 | 4 | 56, 8 × 59 | 2,036 | 2^32.90 | 1 s | 2 min | 95 s | 3 min |
+| 87 | 8 | 113 | 2 | 55, 7 × 59 | 2,686 | 2^34.99 | 6 s | 10 min | 7 min | 14 min |
+| 88 | 8 | 113 | 1 | 55, 7 × 59 | 2,686 | 2^35.46 | 9 s | 14 min | 9 min | 19 min |
+| 93 | 9 | 82 | 4 | 55, 8 × 59 | 2,036 | 2^40.90 | 6 min | 10 hours | 6.7 hours | 14 hours |
+| 95 | 8 | 113 | 2 | 54, 7 × 59 | 2,686 | 2^42.99 | 27 min | 43 hours | 29 hours | 58 hours |
 
-Every script has 201 operations. A spend is about 1,060 vB with 9 positions and about 1,076 vB with 8. The columns
-take 4.05 billion tries a second on the RTX 5090 (over 2^35 tries at level 80, on the lock without pins), 51.2 million
-on the M3's GPU (2^30 tries at level 72; two spends of the lock with pins at level 80 measured 51.6 million) and 42.1
-million on four cores of an Intel Xeon with the SHA extensions and AVX-512 (level 64): `docs/opt-cuda.md`,
-`docs/bench-macbook-metal.md` and `docs/opt-cpu.md` in `implementation-app/`. The first SegWit PQSB, the P2WSH lock without pins
-([`docs/p2wsh.md`](pqai-btc-everything/implementation-app/docs/p2wsh.md)), is no longer built.
+Every script has 201 operations and three groups, and the bound of level L is 2^-L.00. A spend is about 1,180 vB with
+8 positions and about 1,065 vB with 9. The first three time columns take rates measured on this lock at level 80: 5.40
+billion tries a second on the RTX 5090, the average of five runs of about 20 s
+([`benchmarks/rtx5090-segwit-tags.md`](pqai-btc-everything/benchmarks/rtx5090-segwit-tags.md)), and on the M3 57.1
+million on its GPU and 85.0 million on its 8 CPU cores with the SHA-256 instructions
+([`benchmarks/macbook-m3-hybrid.md`](pqai-btc-everything/benchmarks/macbook-m3-hybrid.md)); with both of the M3's
+builds at once the rate was 141.4 million. The last column takes 42.1 million on four cores of an Intel Xeon with the
+SHA extensions and AVX-512, measured on an earlier lock (`docs/opt-cpu.md` in `implementation-app/`). No spend above
+level 80 has run at its real lengths.
+
+**Locks made before.** SegWit PQSB's earlier lock, with pins
+([`docs/pins.md`](pqai-btc-everything/implementation-app/docs/pins.md)), is no longer made: it needs 6.9 to 20 times
+more tries at the level of the same name. A lock with pins that is already funded is spent as before. The same holds
+for the first SegWit PQSB, the P2WSH lock without pins
+([`docs/p2wsh.md`](pqai-btc-everything/implementation-app/docs/p2wsh.md)).
 
 **Legacy PQSB: the legacy lock with four components**
 ([`docs/legacy.md`](pqai-btc-everything/implementation-app/docs/legacy.md)). A nonce component and three subset

@@ -24,6 +24,8 @@ public import PQSB.PinsAlpha
 public import PQSB.PinsParams
 public import PQSB.PinsResources
 public import PQSB.PinsLevel91
+public import PQSB.MultiPins
+public import PQSB.MultiPins113
 public import PQSB.Toy
 public import PQSB.PrefixMachine
 public import PQSB.PrefixMacros

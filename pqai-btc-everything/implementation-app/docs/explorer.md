@@ -219,8 +219,12 @@ against every known layout, and reads D from them, and the level from D.
 
 | layout | mode | what it is | levels |
 |---|---|---|---|
-| `p2wsh-pins` | SegWit | the P2WSH lock with pins: 9 positions, 79 commitments, 4 pins (`qsb2/p2wsh_pins.py`) | 64, 72, 80, 88; 96 of earlier releases |
-| `p2wsh-pins-88` | SegWit | the P2WSH lock with pins: 8 positions, 88 commitments, 6 pins (`qsb2/p2wsh_pins.py`) | 87, 95 |
+| `p2wsh-tags-422` | SegWit | the P2WSH lock with tags over groups: 8 positions, 113 commitments, schedule `AllBlCllllf`, joins 422, cap 1 (`qsb2/p2wsh_tags.py`) | 64, 72, 80, 88 |
+| `p2wsh-tags-224` | SegWit | the same lock: 8 positions, 113 commitments, schedule `AlBllCllllf`, joins 224, cap 2 | 79, 87, 95 |
+| `p2wsh-tags-424` | SegWit | the same lock: 9 positions, 82 commitments, schedule `AllBlClllllf`, joins 424, cap 4 | 77, 85, 93 |
+| `p2wsh-pins` | SegWit | the earlier P2WSH lock, with pins: 9 positions, 79 commitments, 4 pins (`qsb2/p2wsh_pins.py`) | 64, 72, 80, 88; 96 of earlier releases |
+| `p2wsh-pins-88` | SegWit | the earlier lock with pins: 8 positions, 88 commitments, 6 pins | 79, 87, 95 |
+| `p2wsh-pins-99` | SegWit | the earlier lock with pins: 8 positions, 99 commitments, 5 pins | 77, 85, 93 |
 | `p2wsh-nopins-90`, `p2wsh-nopins-121` | SegWit | the P2WSH lock without pins: 10 positions and 90 commitments, or 9 and 121 (`../implementation-main/qsb2/p2wsh.py`) | 64 to 92 |
 | `p2wsh-first` | SegWit | the first version: 10 positions, 88 commitments, a clamp on the last index | 80 |
 | `legacy-four-206`, `-222`, `-230` | Legacy | Legacy PQSB, four components (`qsb2/legacy_four.py`) | 92 to 124; 132; 140 |
@@ -252,12 +256,12 @@ Each check is recorded as `true`, `false`, or `null` where it could not run:
 | `script_hash` | SegWit: SHA256 of the witness script is the spent output's P2WSH program |
 | `rebuilt` | SegWit: the script is rebuilt byte for byte from its own commitments and key by the layout's script builder |
 | `relay` | SegWit: within Bitcoin Core's standard P2WSH limits (`model.p2wsh_relay_rules`) |
-| `arrangements` | the lock with pins: the orders of the openings that the spend leaves a forger, at most the cutoff of 120 (as `tests/pins.py`) |
+| `arrangements` | the lock with tags: the orders of the openings and aims of the tags that the spend leaves a forger, counted to one above the layout's cap, at least 1 and at most the cap (as `tests/tags.py`); the lock with pins: the orders of the openings left, at most the layout's cutoff, 120 with 4 pins (as `tests/pins.py`) |
 | `t_lengths` | T's length at each position equals the layout's D |
 
 A Legacy funding output gets `limits` (within 10,000 bytes and 201 operations). The details record the model's
 reason, T's lengths, the witness or scriptSig size, the arrangements, and the forgery bound of the level (and, for a
-spend with pins, of that spend).
+spend with tags or pins, of that spend).
 
 ### The funding of a spend
 
@@ -477,14 +481,17 @@ BITCOIN_BIN=/path/to/bitcoin/bin python3 tests/scan.py   # also end to end on re
 1. **The mainnet transactions** in `mainnet/` and `../implementation-main/mainnet/`, classified from their hex: the
    first version (88 commitments, the clamp) twice, level 80 without pins, level 88 with pins, Legacy 124's funding
    and spend. Every check passes, and the same spend paying one satoshi less is refused by the model and the
-   consensus library.
+   consensus library. Then the lock with tags over groups, of which nothing is on mainnet: every level's script
+   classifies as its layout and level, and a spend of each of its three layouts at test lengths, on a made-up
+   funding, passes every check; it is refused with one satoshi less and with two tags exchanged, and a spend that
+   leaves more than the cap fails the `arrangements` check.
 2. **A stand-in chain** served by a stand-in for the node's RPC, with those transactions at their real heights from
    978,243: the scan finds each, with the right layout and level, links fundings and spends, reads the miner tags,
    lists a funded Legacy lock at level 132 that nobody spent, and gives no entry for a P2WPKH payment, a 2-of-3 P2WSH
    multisig spend and a 5,000-byte OP_RETURN. A restart changes nothing; `--from` below the tip gives the same index; a
    reorg moves a spend to its new block, and another drops it with the funding it alone showed.
-3. **On regtest** (with `BITCOIN_BIN`): a SegWit lock with pins at level 64's real lengths and a Legacy lock at
-   `D = 58`, funded and spent on a node started by `check.Node`, then scanned over RPC by `python3 -m qsb2 scan`. The
+3. **On regtest** (with `BITCOIN_BIN`): a SegWit lock with tags and one with pins at level 64's real lengths and a
+   Legacy lock at `D = 58`, funded and spent on a node started by `check.Node`, then scanned over RPC by `python3 -m qsb2 scan`. The
    SegWit spend is listed with `--mempool` while unconfirmed, then at its block with every check true; the Legacy lock
    is listed under `legacy-four-206` with level `null` and D = 58; then the block with the SegWit spend is invalidated
    and replaced by an empty one, the entry goes back to the mempool list, and when mined again it returns at its new

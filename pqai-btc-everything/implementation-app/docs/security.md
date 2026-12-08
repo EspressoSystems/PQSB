@@ -4,10 +4,11 @@
 
 | | signer | forger, classical |
 |---|---|---|
-| SegWit PQSB, the P2WSH lock with pins, levels 64 to 95 | 2^15.79 to 2^45.79 | at most 2^-64.09 to 2^-95.00 a try with the openings and tags of one spend that leaves 120 arrangements (2 at levels 87 and 95) |
+| SegWit PQSB, the P2WSH lock with tags over groups, levels 64 to 95 | 2^11.46 to 2^42.99 | at most 2^-64.00 to 2^-95.00 a try with the openings and tags of one spend that leaves at most the level's cap of arrangements: 1 at levels 64, 72, 80 and 88; 2 at 79, 87 and 95; 4 at 77, 85 and 93 |
+| SegWit PQSB's earlier lock, with pins, levels 64 to 95: no longer made, still spent | 2^15.79 to 2^45.79 | at most 2^-64.09 to 2^-95.00 a try with the openings and tags of one spend that leaves 120 arrangements (6 at levels 77, 85 and 93; 2 at levels 79, 87 and 95) |
 | Legacy PQSB, levels 92 to 140 | 2^19.80 to 2^41.27 | at most 2^-92.00 to 2^-140.00 a try |
 
-The levels are in [`pins.md`](pins.md) and [`legacy.md`](legacy.md). The P2WSH bound of [`p2wsh.md`](p2wsh.md) is for
+The levels are in [`tags.md`](tags.md), [`pins.md`](pins.md) and [`legacy.md`](legacy.md). The P2WSH bound of [`p2wsh.md`](p2wsh.md) is for
 positions that share digests:
 
 ```
@@ -15,9 +16,13 @@ alpha <= h! prod p_i + sum_i (h)_i (prod_{j<i} p_j) Delta_i
 ```
 
 with p_i the chance of T within D_i bytes and Δ_i the correction for other signatures: a T with another first
-number, or another hash type. Δ is 2^-90.197 at 58 bytes and 2^-82.304 at 59. With pins, the arrangements a spend
-leaves a forger, 120, take the place of h! ([`pins.md`](pins.md)): at level 80 the bound is 2^-80.09. Each level applies
-the same bound to its own lengths.
+number, or another hash type. Δ is 2^-90.197 at 58 bytes and 2^-82.304 at 59. With tags over groups, the
+arrangements a spend leaves a forger, at most the level's cap, take the place of h! ([`tags.md`](tags.md)): at level
+80, with a cap of 1, the bound is 2^-80.00. At levels 64 to 88 that bound is machine-checked on a model with entries
+as indices (`pqsb-lean/PQSB/MultiPins113.lean`), not on the script; the part of the signer's solutions within the cap
+is simulated. With the pins of the earlier lock the
+arrangements are 120 ([`pins.md`](pins.md)): 2^-80.09 at level 80. Each level applies the same bound to its own
+lengths.
 
 Legacy PQSB has four pairs of digests, one for each component, and the eight digests are distinct, so in the
 random-oracle model the pairs are independent. Each component has its own vector of scalars, and after a spend each has

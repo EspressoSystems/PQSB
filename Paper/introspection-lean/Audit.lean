@@ -42,3 +42,15 @@ import Introspection
 #print axioms Introspection.Malleable.CommitReveal.advantage_le_of_injective
 #print axioms Introspection.Malleable.CommitReveal.advantage_le_add_collision
 #print axioms Introspection.Malleable.CommitReveal.advantage_le_paper
+
+#print axioms Introspection.Malleable.HashChain.advantage_distinct_le
+#print axioms Introspection.Malleable.HashChain.advantage_distinct_tight_le
+#print axioms Introspection.Malleable.HashChain.advantage_le_of_injective
+#print axioms Introspection.Malleable.HashChain.advantage_le_add_collision
+#print axioms Introspection.Malleable.HashChain.advantage_le_add_choose
+#print axioms Introspection.Malleable.HashChain.advantage_le_tight
+#print axioms Introspection.Malleable.HashChain.not_chainDistinct_le
+#print axioms Introspection.Malleable.HashChain.guesserRoot_advantage_ge
+#print axioms Introspection.Malleable.HashChain.guesserLink_advantage_ge
+#print axioms Introspection.Malleable.HashChain.example_twoLink_le
+#print axioms Introspection.Malleable.HashChain.example_threeLink_le

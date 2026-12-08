@@ -148,9 +148,9 @@ theorem theta_alpha (hL : 2 * L < q) (hL0 : 0 < L) (s : Fin N → ZMod q) (ι : 
 
 end DistanceCounts
 
-/-! ### Several independent challenges (Sections 4.2 and 7.1) -/
+/-! ### Several independent challenges (Sections 4.2 and 6.1) -/
 
-/-- **Section 7.1:** `θ = 1 - (1 - θ₀)^m`, with `m` the paper's `m_aux`; Section 4.2
+/-- **Section 6.1:** `θ = 1 - (1 - θ₀)^m`, with `m` the paper's `m_aux`; Section 4.2
 ("Attempts") states the same formula per slot, with `m = m_i`. Among `m` independent uniform
 challenges, at least one lies in a set `S` of density `θ₀ = |S| / |Ω|` for exactly
 `|Ω|^m - (|Ω| - |S|)^m` of the `|Ω|^m` tuples. Here a challenge is the vector produced by one

@@ -46,8 +46,9 @@ def both(script, tx, wit, want):
 
 def figures():
     print('The levels')
-    want = {64: (1_985, 64.09, 15.79), 72: (1_985, 72.09, 23.79), 80: (1_985, 80.09, 31.79), 87: (2_176, 87.00, 37.79),
-            88: (1_985, 88.09, 39.79), 95: (2_176, 95.00, 45.79)}
+    want = {64: (1_985, 64.09, 15.79), 72: (1_985, 72.09, 23.79), 77: (2_402, 77.42, 28.11), 79: (2_176, 79.00, 29.79),
+            80: (1_985, 80.09, 31.79), 85: (2_402, 85.42, 36.11), 87: (2_176, 87.00, 37.79), 88: (1_985, 88.09, 39.79),
+            93: (2_402, 93.42, 44.11), 95: (2_176, 95.00, 45.79)}
     for bits, (size, f, t) in want.items():
         lk = pins.PinLock.level(bits)
         hist = pins.sample(lk.n, lk.h, lk.k, 4000)
@@ -230,8 +231,9 @@ def spend_sizes():
     test('SegWit, level 88: the mainnet spend is at most 1 vB under the bound', 0 <= most - tx.vsize() <= 1, f'{tx.vsize():,} of {most:,} vB')
     p2wpkh, p2wsh = bytes(22), bytes(34)
     got = {b: (pins.PinLock.level(b).spend_vsize(p2wpkh), pins.PinLock.level(b).spend_vsize(p2wsh)) for b in sorted(pins.LEVELS)}
-    test('SegWit: 1,060 or 1,061 vB with 9 positions and 1,077 with 8, to P2WPKH; 12 more to P2WSH or Taproot',
-         all(a == (1077 if pins.LEVELS[b][1] == 88 else 1060 if b == 88 else 1061) and w == a + 12 for b, (a, w) in got.items()), f'{got}')
+    want = lambda b: {88: 1077, 99: 1125}.get(pins.LEVELS[b][1], 1060 if b == 88 else 1061)
+    test('SegWit: 1,060 or 1,061 vB with 9 positions, 1,077 with 8 and 6 pins, 1,125 with 8 and 5 pins, to P2WPKH; '
+         '12 more to P2WSH or Taproot', all(a == want(b) and w == a + 12 for b, (a, w) in got.items()), f'{got}')
     raw = bytes.fromhex(open(os.path.join(d, 'legacy-124-1-spend.hex')).read().strip())
     ltx = parse_tx(raw)
     most = legacy_four.Lock.level(124).spend_size(ltx.outputs[0][1])
