@@ -509,7 +509,7 @@ def _vault_check(k, f):
     """What the files of a vault say together, from their contents (f: name to bytes, None for a file not there):
     fault, (the file, what is wrong with it) or None; spk, the scriptPubKey the vault's coin is paid to; address, the
     SegWit vault's address; coin, (txid, output, sats) of the funding the spend takes; spent_by, the txid of the vault's
-    spend when it has one, and spend_hex, that spend when only the lock holds it. The lock is loaded as the signer loads
+    spend when it has one, and spend_hex, the checked transaction to display or broadcast. The lock is loaded as the signer loads
     it, and every other file must be about that lock: the level of the record, the saved address, the funding and its
     outpoint, the unsigned funding, the spend and its mined mark. The address is the lock's own, never the saved line."""
     mode, level, network = k
@@ -566,17 +566,25 @@ def _vault_check(k, f):
         except ValueError: return bad('unsigned', 'is not a transaction')
         if unsigned and not any(to == spk for _, to in unsigned.outputs): return bad('unsigned', 'does not pay this vault\'s lock')
     recorded = d.get('spent_by') if isinstance(d.get('spent_by'), str) else ''
+    kept = d['spend_hex'].strip() if isinstance(d.get('spend_hex'), str) else ''
     try: spend = _tx(f['spend'])
     except ValueError: return bad('spend', 'is not a transaction')
     if spend:
-        if recorded and spend.txid() != recorded: return bad('spend', 'is not the spend that this vault\'s lock recorded')
+        txid = spend.txid()
+        if recorded and txid != recorded: return bad('spend', 'is not the spend that this vault\'s lock recorded')
+        raw = _text(f['spend'])
+        if recorded and kept:                       # txid does not commit to the SegWit witness
+            try: committed = bytes.fromhex(kept)
+            except ValueError: return bad('lock', 'holds an unreadable signed spend')
+            if bytes.fromhex(raw) != committed:
+                return bad('spend', f'does not match the signed transaction kept in {FILES["lock"]}')
+            raw = kept
         took = (spend.inputs[0].txid, spend.inputs[0].vout) if spend.inputs else None
         if fund and (not took or took[0] != fund.txid() or took[1] not in [i for i, _ in pays]):
             return bad('spend', 'does not spend this vault\'s funding')
         if fund and mode == 'legacy': out.update(coin=(fund.txid(), took[1], dict(pays)[took[1]]))
-        out.update(spent_by=spend.txid())
+        out.update(spent_by=txid, spend_hex=raw)
     elif recorded:                                  # spent, by its lock's own record: the spend's file is not needed to know
-        kept = d.get('spend_hex') if isinstance(d.get('spend_hex'), str) else ''
         try: kept = kept if txm.parse_tx(bytes.fromhex(kept)).txid() == recorded else ''
         except Exception: kept = ''                                                 # noqa: BLE001
         out.update(spent_by=recorded, spend_hex=kept)
@@ -677,10 +685,7 @@ def vault_address(folder=None):
 
 
 def vault_spend(folder=None):
-    """The vault's spend, as hex, or '': its file, or, when only the lock holds it, the lock's own copy, which the check
-    took only if it is the transaction of the txid the lock recorded. The page shows this, and its actions use it."""
-    raw = read_text_in('spend', folder or STATE['folder'])
-    if raw: return raw
+    """The checked spend, as hex, or ''. Status and broadcast use the same bytes the vault check read."""
     got = vault_checked(folder)
     return got['spend_hex'] if got and not got['fault'] else ''
 
