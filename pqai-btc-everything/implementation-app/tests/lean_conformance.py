@@ -47,6 +47,44 @@ DEFAULT_LEAN_BIN = os.path.join(REPO_ROOT, "pqsb-lean", ".lake", "build", "bin",
 MAINNET_DIR = os.path.join(APP_DIR, "mainnet")
 
 _HEX_RE = re.compile(r"\A[0-9a-fA-F]+\Z")
+_EMITTED_HEX_RE = re.compile(rb"\A(?:[0-9a-f]{2})+\Z")
+
+
+def require(condition, message):
+    """An archive or control check that also holds under `python3 -O`, which strips `assert`."""
+    if not condition:
+        raise RuntimeError(message)
+
+
+def parse_emitted_scripts(stdout, labels):
+    """Decode emitter stdout: one newline-terminated line of lowercase hex byte pairs per label."""
+    records = stdout.split(b"\n")
+    if records.pop() != b"":
+        raise RuntimeError("emitter output does not end with a newline")
+    if len(records) != len(labels):
+        raise RuntimeError(f"emitter line count mismatch: expected {len(labels)}, got {len(records)}")
+    scripts = []
+    for label, record in zip(labels, records):
+        if not _EMITTED_HEX_RE.match(record):
+            raise RuntimeError(f"malformed emitter output for {label}: {record[:60]!r}")
+        scripts.append(bytes.fromhex(record.decode("ascii")))
+    return scripts
+
+
+def run_emitter(lean_bin, flag, lines, labels, timeout=60):
+    """Run `pqsb-script-check <flag>` on the parameter lines and decode one script per label."""
+    proc = subprocess.run(
+        [lean_bin, flag],
+        input=("\n".join(lines) + "\n").encode("ascii"),
+        capture_output=True,
+        timeout=timeout,
+        shell=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"pqsb-script-check {flag} failed ({proc.returncode}): {proc.stderr.decode(errors='replace')}"
+        )
+    return parse_emitted_scripts(proc.stdout, labels)
 
 
 def resolve_qsb_verify(explicit=None):
@@ -229,7 +267,7 @@ def build_vectors():
     # sk_even = 1 -> G has even y
     sk_even = 1
     pt_even = ecc.mul(sk_even)
-    assert (pt_even[1] & 1) == 0
+    require((pt_even[1] & 1) == 0, "sk_even must give an even y")
     pub_comp_even = ecc.compress(pt_even)
     pub_uncomp_even = b"\x04" + pt_even[0].to_bytes(32, "big") + pt_even[1].to_bytes(32, "big")
     pub_hybrid06_valid = b"\x06" + pt_even[0].to_bytes(32, "big") + pt_even[1].to_bytes(32, "big")
@@ -238,7 +276,7 @@ def build_vectors():
     # sk_odd = ecc.N - 1 -> -G has odd y
     sk_odd = ecc.N - 1
     pt_odd = ecc.mul(sk_odd)
-    assert (pt_odd[1] & 1) == 1
+    require((pt_odd[1] & 1) == 1, "sk_odd must give an odd y")
     pub_hybrid07_valid = b"\x07" + pt_odd[0].to_bytes(32, "big") + pt_odd[1].to_bytes(32, "big")
     pub_hybrid06_wrong = b"\x06" + pt_odd[0].to_bytes(32, "big") + pt_odd[1].to_bytes(32, "big")
 
@@ -459,6 +497,55 @@ def test_fail_closed_harness():
             pass
 
 
+def _expect_raises(expected, call, what):
+    try:
+        call()
+    except expected:
+        return
+    raise AssertionError(f"expected {expected.__name__} for {what}")
+
+
+def test_emit_fail_closed():
+    """Emitter output outside the strict hex protocol, and well-formed output with the wrong bytes, fail."""
+    labels = ["a", "b"]
+    if parse_emitted_scripts(b"00ff\n51\n", labels) != [b"\x00\xff", b"\x51"]:
+        raise AssertionError("parse_emitted_scripts rejected or misread well-formed output")
+    for bad in [
+        b"00 ff\n51\n",
+        b"00ff \n51\n",
+        b" 00ff\n51\n",
+        b"00\tff\n51\n",
+        b"00ff\r\n51\r\n",
+        b"00f\n51\n",
+        b"00FF\n51\n",
+        b"00fg\n51\n",
+        b"\n51\n",
+        b"00ff\n51",
+        b"00ff\n",
+        b"00ff\n51\n51\n",
+        b"00ff\n51\n\n",
+        b"00ff\n51\nerror: bad input\n",
+        b"",
+    ]:
+        _expect_raises(RuntimeError, lambda: parse_emitted_scripts(bad, labels), f"emitter output {bad!r}")
+
+    _expect_raises(RuntimeError, lambda: require(False, "control"), "a failed control check")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        def fake_emitter(name, per_line):
+            path = os.path.join(tmpdir, name)
+            with open(path, "w") as f:
+                f.write(f"#!/bin/sh\nwhile read -r line; do echo '{per_line}'; done\n")
+            os.chmod(path, 0o755)
+            return path
+
+        spaced = fake_emitter("spaced", "00 51")
+        wrong = fake_emitter("wrong", "0051")
+        for check in (check_emit_segwit, check_emit_legacy):
+            _expect_raises(RuntimeError, lambda: check(spaced), f"{check.__name__} on spaced hex")
+            _expect_raises(AssertionError, lambda: check(wrong), f"{check.__name__} on wrong script bytes")
+
+
 def check_emit_segwit(lean_bin):
     """Verify PQSB.Script.segwitPinScript == qsb2/p2wsh_pins.py:script_of byte-for-byte."""
     cases = []
@@ -486,12 +573,13 @@ def check_emit_segwit(lean_bin):
     items = [(o, push_value(o, it)) for o, it in parse_script(wit_script)]
     # First 79 pushes are C_79 .. C_1 in reverse order; last push before OP_CHECKSIG is pub
     coms_rev = [pv for (_, pv) in items[:79]]
-    assert len(coms_rev) == 79 and all(c is not None and len(c) == 20 for c in coms_rev)
+    require(len(coms_rev) == 79 and all(c is not None and len(c) == 20 for c in coms_rev),
+            "mainnet/pins-88-1: expected 79 commitments of 20 bytes")
     coms_mainnet = list(reversed(coms_rev))
     pub_mainnet = items[-2][1]
-    assert pub_mainnet is not None and len(pub_mainnet) == 33
+    require(pub_mainnet is not None and len(pub_mainnet) == 33, "mainnet/pins-88-1: expected a 33-byte key")
     limits_88, n_88, p_88 = p2wsh_pins.LEVELS[88]
-    assert n_88 == 79
+    require(n_88 == 79, "LEVELS[88] must have 79 commitments")
     cases.append(("mainnet/pins-88-1", coms_mainnet, pub_mainnet, list(limits_88), p_88, wit_script))
 
     # 5. Edge pin counts: p = 0 and p = h
@@ -505,23 +593,10 @@ def check_emit_segwit(lean_bin):
         lims_str = ",".join(str(x) for x in lims)
         lines.append(f"{len(coms)} {len(lims)} {p_pins} {pk.hex()} {coms_str} {lims_str}")
 
-    proc = subprocess.run(
-        [lean_bin, "--emit-segwit"],
-        input="\n".join(lines) + "\n",
-        capture_output=True,
-        text=True,
-        timeout=30,
-        shell=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"pqsb-script-check --emit-segwit failed ({proc.returncode}): {proc.stderr}")
-    out_lines = proc.stdout.splitlines()
-    if len(out_lines) != len(cases):
-        raise RuntimeError(f"--emit-segwit line count mismatch: expected {len(cases)}, got {len(out_lines)}")
+    scripts = run_emitter(lean_bin, "--emit-segwit", lines, [case[0] for case in cases])
 
-    for (label, coms, pk, lims, p_pins, expected_raw), lean_hex in zip(cases, out_lines):
+    for (label, coms, pk, lims, p_pins, expected_raw), lean_bytes in zip(cases, scripts):
         py_bytes = p2wsh_pins.script_of(coms, pk, lims, p_pins)
-        lean_bytes = bytes.fromhex(lean_hex)
         if lean_bytes != py_bytes:
             raise AssertionError(f"segwitPinScript != script_of for {label}")
         if expected_raw is not None and lean_bytes != expected_raw:
@@ -554,15 +629,16 @@ def _mainnet_legacy_lock():
     pushes = [pv for o, pv in ((o, push_value(o, it)) for o, it in parse_script(script))
               if pv is not None and 0x01 <= o <= 0x4b and len(pv) in (9, 20, 33)]
     pub, rest = pushes[0], pushes[1:]
-    assert len(pub) == 33 and len(rest) == sum(Ns) + 2 * K
+    require(len(pub) == 33 and len(rest) == sum(Ns) + 2 * K, "mainnet/legacy-124-1: unexpected push layout")
     scoms = [None] * 4
     at = 0
     for i in (0, 3, 2, 1):
         scoms[i] = list(reversed(rest[at:at + Ns[i]])); at += Ns[i]
     pairs = rest[at:]
     dummies = list(reversed(pairs[0::2])); coms = list(reversed(pairs[1::2]))
-    assert all(len(c) == 20 for v in scoms for c in v) and all(len(c) == 20 for c in coms)
-    assert dummies == legacy.dummy_signatures(K)
+    require(all(len(c) == 20 for v in scoms for c in v) and all(len(c) == 20 for c in coms),
+            "mainnet/legacy-124-1: commitments must have 20 bytes")
+    require(dummies == legacy.dummy_signatures(K), "mainnet/legacy-124-1: unexpected dummy signatures")
     return _bare_legacy_lock(D, t, pub, scoms, coms), script
 
 
@@ -603,22 +679,9 @@ def check_emit_legacy(lean_bin):
                   ",".join(c.hex() for c in lock.coms), ",".join(j.hex() for j in lock.J)]
         lines.append(" ".join(fields))
 
-    proc = subprocess.run(
-        [lean_bin, "--emit-legacy"],
-        input="\n".join(lines) + "\n",
-        capture_output=True,
-        text=True,
-        timeout=60,
-        shell=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"pqsb-script-check --emit-legacy failed ({proc.returncode}): {proc.stderr}")
-    out_lines = proc.stdout.splitlines()
-    if len(out_lines) != len(cases):
-        raise RuntimeError(f"--emit-legacy line count mismatch: expected {len(cases)}, got {len(out_lines)}")
+    scripts = run_emitter(lean_bin, "--emit-legacy", lines, [case[0] for case in cases])
 
-    for (label, lock, expected_raw), lean_hex in zip(cases, out_lines):
-        lean_bytes = bytes.fromhex(lean_hex)
+    for (label, lock, expected_raw), lean_bytes in zip(cases, scripts):
         if lean_bytes != lock.script:
             raise AssertionError(f"legacyFourScript != Lock._layout for {label}")
         if expected_raw is not None and lean_bytes != expected_raw:
@@ -638,6 +701,7 @@ def main():
     lean_bin = resolve_lean_bin(args.lean_bin)
 
     test_fail_closed_harness()
+    test_emit_fail_closed()
     print("[ok] fail-closed harness unit tests passed")
 
     # Always run pqsb-script-check --self-test
