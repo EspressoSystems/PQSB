@@ -13,7 +13,8 @@ from .tx import Tx, Input, varint
 
 N = ecc.N
 PUSH = 10                                    # a dummy signature's push: 0x09 and its nine bytes
-SEQ_END = 0xfffffff0                         # sequence numbers searched at one locktime
+SEQ_END = 0xfffffff0                         # sequence numbers searched
+LOCKTIME_START, LOCKTIME_COUNT = 500_000_000, 1 << 29       # times in 1985 to 2002: always in the past
 
 
 # The 58 numbers below 128 that are x-coordinates of curve points, the first numbers of the dummy signatures. A table,
@@ -125,23 +126,25 @@ def _init(state):
 
 
 def _search_nonce(args):
-    """The transaction-only component: sequence numbers seq0, seq0 + step, ... at one locktime."""
-    seq0, step, count, locktime = args
+    """The transaction-only component: locktimes lt0, lt0 + step, ... at one sequence number."""
+    lt0, step, count, seq = args
     hX, hY, D, outs, keys, meta = _W['hX'], _W['hY'], _W['D0'], _W['outs'], _W['keys'], _W['meta']
     a, L = pr.bounds(D)
     near = _W.get('near0')
     if near is None or near[0] != (D, keys): near = _W['near0'] = ((D, keys), pr.near_keys(keys, L))
     n, prefixes = near[1]
     shift = 256 - 8 * n
-    rest = outs + struct.pack('<II', locktime, 1)
-    sha, pack, from_bytes = hashlib.sha256, struct.Struct('<I').pack, int.from_bytes
-    for seq in range(seq0, seq0 + step * count, step):
-        tl = pack(seq) + rest
-        x = hX.copy(); x.update(tl); y = hY.copy(); y.update(tl)
+    mid = struct.pack('<I', seq) + outs
+    hx = hX.copy(); hx.update(mid)
+    hy = hY.copy(); hy.update(mid)
+    sha, pack, from_bytes = hashlib.sha256, struct.Struct('<II').pack, int.from_bytes
+    for lt in range(lt0, lt0 + step * count, step):
+        tl = pack(lt, 1)
+        x = hx.copy(); x.update(tl); y = hy.copy(); y.update(tl)
         z1 = from_bytes(sha(x.digest()).digest(), 'big'); z0 = from_bytes(sha(y.digest()).digest(), 'big')
         if (z1 - z0) % N >> shift in prefixes:              # near a scalar: the exact test
             hit = _lookup(keys, meta, 2 * (z0 - z1) % N, a, L)
-            if hit: return seq, hit, (seq - seq0) // step + 1
+            if hit: return lt, hit, (lt - lt0) // step + 1
     return None, None, count
 
 
@@ -206,13 +209,13 @@ def _search_subset(args):
 
 # ---------------------------------------------------------------- the solver's jobs
 def _digest_at(prefix, rest):
-    """One digest whose four variable bytes (the sequence number, zero here) start right after `prefix`: the hash state
+    """One digest whose four variable bytes (zero at the start of `rest`) start right after `prefix`: the hash state
     before the block that holds them, the rounds of that block in front of them, and the end of the preimage."""
     full = prefix + rest
     cut = len(prefix) // 64 * 64
     at = len(prefix) - cut
     if len(full) - cut > 119:
-        raise ValueError('the end of the preimage is too long for the solver: one output, its script at most 34 bytes')
+        raise ValueError('the end of the preimage is too long for the solver')
     mid = sha256_midstate(full[:cut])
     return (struct.pack('<8I', *mid) + struct.pack('<QII', len(full), len(full) - cut, at)
             + struct.pack('<8I', *_compress(mid, full[cut:cut + 64], at // 4)) + full[cut:])

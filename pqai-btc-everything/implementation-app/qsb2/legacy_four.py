@@ -336,11 +336,11 @@ def nonce_round(lock, workers):
     """Tries a process in one round of the Python nonce search. A round ends when every process ends its share, so
     about half a round is tried past the nonce; and a round has a fixed cost. As for the solver's launches
     (solver.launch_tries), a round is sqrt(ROUND_WORTH / p_0) tries, a power of two from 2^12 to 2^20: 2^16 at level
-    92, 2^20 from level 100 up. The nonce found is the lowest sequence number that passes, whatever the round."""
+    92, 2^20 from level 100 up. The nonce found is the lowest locktime that passes, whatever the round."""
     return max(1, max(1 << 12, min(1 << 20, 1 << round(math.log2(ROUND_WORTH / lock.chances()[0]) / 2))) // workers)
 
 
-def search(lock, outpoint, outputs, workers=None, log=print, locktime=500_000_000):
+def search(lock, outpoint, outputs, workers=None, log=print, locktime=ls.LOCKTIME_START):
     """A nonce and three subsets, on every core. Returns (sequence, locktime, sol, figures)."""
     workers = workers or os.cpu_count() or 1
     pre = _Pre(outpoint, outputs)
@@ -349,21 +349,24 @@ def search(lock, outpoint, outputs, workers=None, log=print, locktime=500_000_00
     keys, meta = lock.table(0)
     ctx = multiprocessing.get_context('fork' if 'fork' in multiprocessing.get_all_start_methods() else 'spawn')
     fig = dict(nonce_tries=0, subset_tries=[0, 0, 0], nonces=0, seconds=0.0)
-    t0 = time.time(); seq0 = 0
+    t0 = time.time(); seq = 0; lt0 = locktime; lt_end = locktime + ls.LOCKTIME_COUNT
     nonce_pool = ctx.Pool(workers, ls._init, ({'hX': hX, 'hY': hY, 'D0': lock.D[0], 'outs': pre.outs, 'keys': keys, 'meta': meta},))
     chunk = nonce_round(lock, workers)
     try:
         while True:
             best = None
             while best is None:
-                for sq, hit, tries in nonce_pool.map(ls._search_nonce, [(seq0 + w, workers, chunk, locktime) for w in range(workers)]):
+                jobs = [(lt0 + w, workers, min(chunk, (lt_end - lt0 - w + workers - 1) // workers), seq)
+                        for w in range(workers) if lt0 + w < lt_end]
+                for lt, hit, tries in nonce_pool.map(ls._search_nonce, jobs):
                     fig['nonce_tries'] += tries
-                    if sq is not None and (best is None or sq < best[0]): best = (sq, hit)
-                seq0 += workers * chunk
-                if seq0 >= 0xfffffff0: seq0, locktime = 0, locktime + 1
-            seq, (j0, _) = best
+                    if lt is not None and (best is None or lt < best[0]): best = (lt, hit)
+                if best is None:
+                    lt0 += workers * chunk
+                    if lt0 >= lt_end: lt0, seq = locktime, seq + 1
+            lt, (j0, _) = best
             fig['nonces'] += 1
-            tl = pre.tail(seq, locktime)
+            tl = pre.tail(seq, lt)
             picks, subs, taken = [j0], [], set()
             for i in (1, 2, 3):
                 q = _subset_state(lock, i, pre, tl, taken)
@@ -377,11 +380,12 @@ def search(lock, outpoint, outputs, workers=None, log=print, locktime=500_000_00
                 subs.append(sorted(found[0])); picks.append(found[1][0]); taken |= set(found[0])
             if len(subs) == 3: break
             if log: log(f'  repetition {len(subs) + 1} has no passing subset at this nonce: the next one')
-            seq0 = seq + 1
+            lt0 = lt + 1
+            if lt0 >= lt_end: lt0, seq = locktime, seq + 1
     finally:
         nonce_pool.terminate()
     fig['seconds'] = time.time() - t0
-    return seq, locktime, dict(pick=picks, subs=subs), fig
+    return seq, lt, dict(pick=picks, subs=subs), fig
 
 
 def to_json(lock, network):
@@ -402,7 +406,7 @@ def _rate_job(args):
     """One worker's share of a fixed number of tries: ('nonce', n) or ('subset', i, n). Returns tries done."""
     kind = args[0]
     if kind == 'nonce':
-        return ls._search_nonce((args[2] * args[1], 1, args[1], 500_000_000))[2]
+        return ls._search_nonce((ls.LOCKTIME_START + args[2] * args[1], 1, args[1], 0))[2]
     q = ls._W['sub'][args[1]]
     c0 = args[3] % max(1, len(q['pos']) - q['picks'])
     return ls._search_subset((args[1], c0, args[2]))[1]
