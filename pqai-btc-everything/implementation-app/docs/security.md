@@ -49,7 +49,7 @@ The figures assume one use. Two ways that is lost in practice:
     and nothing warns the sender. The coins are then held by a used lock, and there is no supported way to spend
     them: they stay locked. While the payment is unconfirmed, its sender can replace it with one that pays a fresh
     address, if their wallet allows replacement; once it is mined, it cannot be called back.
-  * **An old backup.** A copy of `lock.json` is the same lock, not a new one. Restoring a copy made before the
+* **An old backup.** A copy of `lock.json` is the same lock, not a new one. Restoring a copy made before the
       spend and spending from it is a second spend of the same secrets: it shows more openings, and the bound above
       is for one spend.
 
