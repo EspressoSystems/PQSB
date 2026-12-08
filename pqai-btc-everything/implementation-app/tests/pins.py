@@ -159,7 +159,7 @@ def whole_lock():
             if change == 'cutoff':                           # the same solution under a lower cutoff
                 low = pins.PinLock(lock.s, lock.key, lock.D, lock.k, cutoff=lock.left - 1); low.witness(tx, AMOUNT, sol)
             elif change == 'pins':                           # the first pin has no entry below it
-                    last = [(lock.n - 1, sol[0][1])] + [(j, e) for j, e in sol[1:] if j != lock.n - 1]
+                last = [(lock.n - 1, sol[0][1])] + [(j, e) for j, e in sol[1:] if j != lock.n - 1]
                 lock.witness(tx, AMOUNT, last + sol[len(last):])
         else:                                            # every pair with the other sign: its T is not of  the position's length
             lock.witness(tx, AMOUNT, [(j, -e) for j, e in sol])
