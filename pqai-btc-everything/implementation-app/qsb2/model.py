@@ -14,6 +14,8 @@ from .script import (OP_RIPEMD160, OP_SHA1, OP_SHA256, OP_DEPTH, OP_DROP, OP_2DR
                      MAX_OPS, MAX_SCRIPT, MAX_PUSH, MAX_STACK, parse, push_value, decode_num, encode_num, hash160,
                      find_and_delete, strip_separators)
 
+OP_ABS, OP_SUB = 0x90, 0x94                     # of the lock with tags (p2wsh_tags.py)
+
 
 class Fail(Exception):
     pass
@@ -86,6 +88,11 @@ def run(script, stack, tx, index, amount=None, legacy=True):
             elif o == OP_EQUALVERIFY:
                 if pop() != pop(): raise Fail(f'OP_EQUALVERIFY at byte {here}')
             elif o == OP_ADD: stack.append(encode_num(decode_num(pop()) + decode_num(pop())))
+            elif o in (OP_SUB, OP_ABS):                       # arithmetic takes numbers of at most 4 bytes
+                if len(stack) < (2 if o == OP_SUB else 1): raise Fail('the stack ran out')
+                if any(len(x) > 4 for x in stack[(-2 if o == OP_SUB else -1):]): raise Fail(f'a number over 4 bytes at byte {here}')
+                y = decode_num(pop())
+                stack.append(encode_num(decode_num(pop()) - y if o == OP_SUB else abs(y)))
             elif o == OP_MIN: stack.append(encode_num(min(decode_num(pop()), decode_num(pop()))))
             elif o == OP_HASH160: stack.append(hash160(pop()))
             elif o == OP_RIPEMD160: stack.append(hashlib.new('ripemd160', pop()).digest())

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -29,6 +30,8 @@ MIN_LAUNCH = 256                   # the fewest tries of a launch: the solver ke
 GPU_LAUNCH_WORTH = 1 << 16         # tries that the fixed cost of two launches is taken to be worth on a GPU [estimate]
 CPU_LAUNCH_WORTH = 1 << 14         # the same for a CPU build: a launch starts its workers again, about 2.5 ms on 4 cores,
                                    # 4,000 tries of mode 8 and 14,000 of modes 4 and 7 [measured]
+PICK_TRIES = 1 << 30               # a SegWit search expected to take fewer tries does not time two builds first (segwit_solver)
+PICK_SECONDS = 0.5                 # about the time each of two builds is run for when they are compared
 JOBS_A_RUN = 32                    # the most job files, one a sequence number, in one run on a GPU
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOLVER_DIR = os.path.join(os.path.dirname(HERE), 'solver')
@@ -105,6 +108,27 @@ def default_solver():
         path = check.binary_in(SOLVER_DIR, name)
         if path: return path
     return None
+
+
+def segwit_solver(lock, log=None, always=False):
+    """The solver a SegWit search uses when none is named: default_solver, except where a GPU build and a CPU build with
+    the SHA-256 instructions are both built. Which of the two is faster depends on the machine: on a MacBook M3
+    search_armsha_cpu makes 85 million tries a second on the lock with tags and search_metal 57 million
+    (benchmarks/macbook-m3-hybrid.md), and a large GPU is far ahead of any CPU. So each is run on this lock for about
+    PICK_SECONDS (rate) and the faster one is taken. A search expected to take under PICK_TRIES tries is over in
+    seconds on either build and is not worth the two runs: it takes default_solver, unless `always`."""
+    gpu, cpu = (next(filter(None, (check.binary_in(SOLVER_DIR, n) for n in names)), None)
+                for names in (('search_metal', 'search'), ('search_armsha_cpu', 'search_shani_cpu')))
+    if not (gpu and cpu) or not always and lock.owner_tries() < PICK_TRIES: return default_solver()
+    got = {}
+    for path in (gpu, cpu):
+        tries, secs = rate(lock, path, PICK_SECONDS)
+        got[path] = tries / secs if secs > 0 else 0.0
+    best = max((gpu, cpu), key=got.get)                                 # level: the GPU build, as default_solver has it
+    if log:
+        log(f'  {os.path.basename(gpu)} {got[gpu]:,.0f} and {os.path.basename(cpu)} {got[cpu]:,.0f} tries a second on this '
+            f'lock, each run for about {PICK_SECONDS} s: {os.path.basename(best)} searches')
+    return best
 
 
 def cpu_has_sha():
@@ -186,6 +210,17 @@ def _stop_as_exit():
         for sig, before in held.items(): signal.signal(sig, before)
 
 
+_cpu_threads = ContextVar('solver_cpu_threads', default=None)     # set by hybrid.py only (--cpu-threads); None: every core
+
+
+def _command(solver, names, args, cpu_batch):
+    """The solver's command line over these job files: a CPU build also takes its threads, one a core unless
+    hybrid.py set another number, and the tries of a launch."""
+    cmd = [solver] + names + [str(a) for a in args]
+    if is_cpu(solver): cmd += ['--threads', str(_cpu_threads.get() or os.cpu_count() or 1), '--batch', str(cpu_batch)]
+    return cmd
+
+
 def _run(solver, jobs, args, cpu_batch=1024):
     with _stop_as_exit():
         return _run_jobs(solver, jobs, args, cpu_batch)
@@ -198,13 +233,65 @@ def _run_jobs(solver, jobs, args, cpu_batch):
             with tempfile.NamedTemporaryFile(dir=_job_dir.get(), suffix='.qsbjob', delete=False) as f:
                 names.append(f.name)
                 f.write(b)
-        cmd = [solver] + names + [str(a) for a in args]
-        if is_cpu(solver): cmd += ['--threads', str(os.cpu_count() or 1), '--batch', str(cpu_batch)]
+        cmd = _command(solver, names, args, cpu_batch)
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode != 0: raise RuntimeError(f'solver failed ({p.returncode}): {p.stderr.strip()}')
         return [line.split() for line in p.stdout.splitlines()]
     finally:
         for n in names: os.unlink(n)
+
+
+def _run_until(solver, jobs, args, cpu_batch, accept):
+    """One run of the solver over these jobs, its reports read as they come: accept(k, fields) is called for every HIT
+    of job k (counted from 0), in the solver's order, and the first answer that is not None stops the solver there.
+    Returns (answer, searched, seconds). A run that ends by itself gives (None, the tries and the seconds of its DONE
+    record). A stopped solver prints no DONE: searched is then None, and seconds is the time from the line the solver
+    writes to stderr as its search starts, where its own clock starts, to the accepted report.
+
+    The solver writes the reports of a launch when the launch ends, so a report that is refused costs no start of the
+    solver: the search goes on in the same run, at the locktimes after it. The job files are removed and the solver is
+    gone on every way out, as with _run."""
+    names, p, err = [], None, {'at': None, 'tail': []}
+
+    def drain():
+        for line in p.stderr:
+            if err['at'] is None and line.startswith('search, '): err['at'] = time.monotonic()
+            err['tail'] = (err['tail'] + [line.strip()])[-6:]
+    with _stop_as_exit():
+        try:
+            for b in jobs:
+                with tempfile.NamedTemporaryFile(dir=_job_dir.get(), suffix='.qsbjob', delete=False) as f:
+                    names.append(f.name)
+                    f.write(b)
+            cmd = _command(solver, names, args, cpu_batch)
+            t0 = time.monotonic()
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+            reader = threading.Thread(target=drain, daemon=True); reader.start()
+            k, done = 0, None
+            for line in p.stdout:
+                w = line.split()
+                if not w: continue
+                if w[0] == 'JOB': k = int(w[1])
+                elif w[0] == 'DONE': done = dict(x.split('=') for x in w[1:])
+                elif w[0] == 'HIT':
+                    got = accept(k, dict(x.split('=') for x in w[1:]))
+                    if got is not None:
+                        at = time.monotonic()
+                        return got, None, at - (err['at'] if err['at'] is not None else t0)
+            code = p.wait(); reader.join()
+            if code != 0: raise RuntimeError(f'solver failed ({code}): ' + ' '.join(err['tail']))
+            if done is None: raise RuntimeError('the solver ended without its DONE record')
+            return None, int(done['searched']), float(done['seconds'])
+        finally:
+            if p is not None:
+                if p.poll() is None:
+                    p.terminate()
+                    try: p.wait(5)
+                    except subprocess.TimeoutExpired: p.kill(); p.wait()
+                for pipe in (p.stdout, p.stderr):
+                    try: pipe.close()
+                    except (OSError, ValueError): pass
+            for n in names: os.unlink(n)
 
 
 def rate(lock, solver, seconds=4.0):
@@ -233,30 +320,40 @@ def search(lock, tx, amount, solver, group=None, log=None):
     On a GPU a run takes the sequence numbers that hold four times the expected tries, at most JOBS_A_RUN: a job
     costs milliseconds to write, and one job is enough for a level whose search rarely leaves its first sequence
     number. The tries of a launch come from the expected tries (launch_tries). Neither changes the order of the
-    tries. Every hit is checked in Python. Sets the sequence number and locktime on tx; returns (solution, tries,
-    seconds)."""
+    tries. Every hit is checked in Python, as it comes (_run_until): the solver reports every locktime at which each
+    position has an opening, and the lock may still refuse it (the entries must be distinct, and for the locks with
+    pins or tags these must be met within the cutoff: about 4 reports in 10 are refused for the lock with pins, and
+    most of them for the lock with tags). A refused report does not end the run: the solver goes on to the locktimes
+    after it, and is stopped at the first report that passes. Stopped at its first report, as it was, it left the rest
+    of its sequence numbers and had to be started again for each report refused: 3 to 5 starts a spend of the lock
+    with tags [measured, levels 64, 72 and 77 on a CPU build], each with a GPU build's start to pay.
+
+    Sets the sequence number and locktime on tx; returns (solution, tries, seconds). The tries are those of every
+    launch up to the one with the solution, in the order searched, as the solver's own count would be had it stopped
+    there; the seconds of the last run are measured here, from the start of the solver's search to the solution."""
     expected = lock.owner_tries()
     group = group or (1 if is_cpu(solver) else max(1, min(JOBS_A_RUN, math.ceil(4 * expected / LOCKTIME_COUNT))))
     batch = launch_tries(expected, solver, CPU_FULL_BATCH if is_cpu(solver) else FULL_LOAD_BATCH)
-    args = ['--max-hits', 1] + ([] if is_cpu(solver) else ['--batch', batch])
+    args = ['--max-hits', 1 << 30] + ([] if is_cpu(solver) else ['--batch', batch])
     tries = seconds = 0; first = 1
+
+    def accept(k, d):
+        lt = int(d['b'])
+        tx.inputs[0].sequence = SEQ_NO_RELATIVE | (first + k); tx.locktime = lt
+        sol = lock.try_tx(tx, amount)
+        if sol and lock.items_ok(tx, amount, sol): return sol, k, lt
+        if log: log(f'  a report at sequence {first + k}, locktime {lt} that does not pass in Python: skipped')
     while True:
         jobs = []
         for seq in range(first, first + group):
             tx.inputs[0].sequence = SEQ_NO_RELATIVE | seq
             jobs.append(job(lock, tx, amount))
-        lines = _run(solver, jobs, args, cpu_batch=batch)
-        for line in lines:
-            if line and line[0] == 'DONE':
-                d = dict(w.split('=') for w in line[1:]); tries += int(d['searched']); seconds += float(d['seconds'])
-        k = 0
-        for line in lines:
-            if line and line[0] == 'JOB': k = int(line[1])
-            elif line and line[0] == 'HIT':
-                lt = int(dict(w.split('=') for w in line[1:])['b'])
-                tx.inputs[0].sequence = SEQ_NO_RELATIVE | (first + k); tx.locktime = lt
-                sol = lock.try_tx(tx, amount)
-                if sol and lock.items_ok(tx, amount, sol): return sol, tries, seconds
-                if log: log(f'  a report at sequence {first + k}, locktime {lt} that does not pass in Python: skipped')
+        got, searched, secs = _run_until(solver, jobs, args, batch, accept)
+        seconds += secs
+        if got:
+            sol, k, lt = got                               # the jobs before k whole, and job k's launches up to this one
+            tries += k * LOCKTIME_COUNT + min(LOCKTIME_COUNT, -(-(lt - LOCKTIME_START + 1) // batch) * batch)
+            return sol, tries, seconds
+        tries += searched
         if log: log(f'  {tries:,} tries in {seconds:,.0f} s, sequence numbers to {first + group - 1}')
         first += group

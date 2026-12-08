@@ -1,10 +1,11 @@
 /-
 Practical Quantum Safe Bitcoin: Lean 4 formalization.
 
-Arithmetic behind the resource counts of PQSB-segwit, the lock with pins: paper Section
-`sec:segwit-params` ("Resources") and Appendix `app:script` ("Resource counts", "Transaction
-size"). These are plain integer identities, checked by evaluation. As in `Resources.lean`, they
-confirm the sums and formulas, not the Script layout they describe.
+Arithmetic behind the resource counts of the earlier single-position-pin PQSB-segwit layout
+(`N = 79`, `h = 9`, four pins; see Section 8.1 and Appendix G). The current paper's
+105-commitment multi-position pin lock is in `MultiPins.lean`. These are plain integer
+identities, checked by evaluation. As in `Resources.lean`, they confirm the sums and formulas,
+not the Script layout they describe.
 -/
 module
 

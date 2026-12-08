@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """tools/pqsb_app.py: a small local page that walks through a spend of PQSB on your own machine, in either mode:
-Legacy PQSB (the legacy lock with four components) or SegWit PQSB (the P2WSH lock with pins), at the level you choose, with the
+Legacy PQSB (the legacy lock with four components) or SegWit PQSB (the P2WSH lock with tags over groups), at the level you choose, with the
 expected time to sign at that level on the hardware you choose.
 
     python3 tools/pqsb_app.py                   opens the page (127.0.0.1 only) and prints its address
@@ -19,6 +19,9 @@ The page runs the repository's own commands, unchanged:
                   legacy spend   the search and the spend; both transactions are nonstandard and go to a miner directly
     p2wsh rate, legacy rate      this machine's rates, for the time estimates
 and, on regtest, a node of its own whose wallet of play coins pays the vault and mines its transactions.
+
+A SegWit vault made before the lock with tags holds the earlier lock, with pins. It is listed as such and funded and
+spent as before, with its own figures; no new vault gets that lock.
 
 The time to sign is the expected tries of the level at the rates of the hardware: the machines measured in
 qsb2/estimates.py, or this machine's own rates once measured. A single search varies widely around it.
@@ -54,13 +57,18 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from qsb2 import check, cli as wallet_cli, ecc, estimates, legacy_four, p2wsh_pins, solver  # noqa: E402
+from qsb2 import check, cli as wallet_cli, ecc, estimates, legacy_four, p2wsh, p2wsh_pins, p2wsh_tags, solver  # noqa: E402
 from qsb2 import tx as txm  # noqa: E402
 from qsb2.script import hash160  # noqa: E402
 
-MODES = {'legacy': legacy_four, 'segwit': p2wsh_pins}
-LOCKS = {'legacy': legacy_four.Lock, 'segwit': p2wsh_pins.PinLock}
+MODES = {'legacy': legacy_four, 'segwit': p2wsh_tags}
+LOCKS = {'legacy': legacy_four.Lock, 'segwit': p2wsh_tags.TagLock}
 LEVELS = {m: [str(b) for b in sorted(mod.LEVELS)] for m, mod in MODES.items()}
+# SegWit PQSB's earlier lock, with pins: a vault made before the lock with tags holds it. It is told by its LOCK.json
+# (p2wsh_tags.kind_of), keeps its own levels and figures, and is funded and spent as before. None is made any more.
+EARLIER = p2wsh_pins
+EARLIER_LEVELS = [str(b) for b in sorted(EARLIER.LEVELS)]
+LOCK_WORDS = {'tags': 'the lock with tags', 'pins': 'the earlier lock, with pins', 'plain': 'the first lock, with no pins'}
 DEFAULT_LEVEL = {'legacy': '124', 'segwit': '80'}            # the levels a new vault starts at
 NETWORKS = ('main', 'regtest')
 FILES = dict(lock='LOCK.json', kind='LOCK.kind.txt', address='LOCK.address.txt', deposit_key='DEPOSIT.key.json',
@@ -78,7 +86,8 @@ ANSWER_MAX = 8_000_002                       # characters: the hex of the larges
 INDEX_MAX = 32 << 20                         # bytes: far above any real index, so a wrong address cannot fill memory
 
 # Which machine of qsb2/estimates.py the solver built here stands for, if any.
-BUILD_HARDWARE = {'search_metal': 'm3-gpu', 'search': 'rtx5090', 'search_armsha_cpu': 'm3-cpu', 'search_shani_cpu': 'x86-cpu'}
+BUILD_HARDWARE = {'search_metal': 'search_metal', 'search': 'rtx5090', 'search_armsha_cpu': 'search_armsha_cpu',
+                  'search_shani_cpu': 'x86-cpu'}   # this machine's stand-in, by the build it has: a column, or estimates.SINGLE_BUILD
 
 TOKEN = secrets.token_urlsafe(24)
 # The Explorer tab's page shows an index downloaded from elsewhere, so it never gets TOKEN: it has a key of its own, which
@@ -131,10 +140,38 @@ def write_file(name, text, mode=0o644, new=False, *, folder=None):
     with os.fdopen(fd, 'w') as f: f.write(text.strip() + '\n')
 
 
-def lock_of(mode, level):
-    """A lock of this level with fresh secrets, for its figures only: they depend on the level, not on the secrets."""
-    if (mode, level) not in _LOCKS: _LOCKS[(mode, level)] = LOCKS[mode].level(int(level))
-    return _LOCKS[(mode, level)]
+def lock_of(mode, level, earlier=False, plain=None):
+    """A lock of this level with fresh secrets, for its figures only: they depend on the level, not on the secrets.
+    earlier: SegWit PQSB's earlier lock, with pins, at its own level of that name. plain: (limits, entries) of the first
+    SegWit lock, with no pins, which is of no level's table: a lock of that shape, whatever the level."""
+    if plain and mode == 'segwit':
+        if ('plain', plain) not in _LOCKS: _LOCKS[('plain', plain)] = p2wsh.Lock.generate(*plain)
+        return _LOCKS[('plain', plain)]
+    earlier = bool(earlier and mode == 'segwit')
+    if (mode, level, earlier) not in _LOCKS:
+        _LOCKS[(mode, level, earlier)] = EARLIER.PinLock.level(int(level)) if earlier else LOCKS[mode].level(int(level))
+    return _LOCKS[(mode, level, earlier)]
+
+
+def lock_kind(folder=None):
+    """Which SegWit PQSB the vault in the folder holds, from its lock as it is now: 'tags', 'pins' or 'plain'; None for
+    a Legacy vault, a folder with no vault yet, or a vault whose lock cannot be told."""
+    got = vault_checked(folder)
+    return got.get('lock_kind') if got else None
+
+
+def earlier_open():
+    """Whether the open vault holds an earlier SegWit lock: its figures are then the earlier lock's, at its level."""
+    return STATE['mode'] == 'segwit' and lock_kind() in ('pins', 'plain') and STATE['level'] in EARLIER_LEVELS
+
+
+def plain_open():
+    """(limits, entries) of the open vault's lock when it is the first SegWit lock, with no pins; else None. That lock
+    is of no table, so its size, tries and time are those of its own shape: with the figures of the lock with pins at
+    the level of that name, a fee came out under what the spend needs, and the signer refused it."""
+    if STATE['mode'] != 'segwit': return None
+    got = vault_checked()
+    return got.get('lock_shape') if got and got.get('lock_kind') == 'plain' else None
 
 
 def funding_vbytes(level):
@@ -159,9 +196,11 @@ def spend_vbytes(mode, level, to=None):
     """The most virtual bytes the spend can take when it pays `to`, from the lock's own sizes: at most 1 vB (SegWit) or
     a few bytes (Legacy) above the spend itself, so a fee rate times this never falls under that rate. The size depends
     on the address paid: without one yet, a P2WPKH address (22 bytes of script); a P2WSH or Taproot address is 12 more.
-    SegWit: 1,061 vB with 9 positions and 1,077 with 8, to P2WPKH. Legacy: 1,748 to 1,754."""
+    SegWit: about 1,180 vB with 8 positions and 1,065 with 9, to P2WPKH (the earlier lock, with pins: 1,061 with 9
+    positions, 1,077 or 1,125 with 8; the first lock, with no pins: 1,130 with 10 positions over 90 entries). Legacy:
+    1,748 to 1,754."""
     spk = payout_script(to) if to else bytes(22)
-    lk = lock_of(mode, level)
+    lk = lock_of(mode, level, earlier_open(), plain_open())
     return lk.spend_vsize(spk) if mode == 'segwit' else lk.spend_size(spk)
 
 
@@ -183,18 +222,22 @@ def rates_of(key, mode):
         if mode in MEASURED: return MEASURED[mode]['rates'], f'measured here with {MEASURED[mode]["build"]}'
         hw = BUILD_HARDWARE.get(build_name())
         if not hw: return None, 'no rates for this machine yet: measure them below'
-        h = estimates.HARDWARE[hw]
+        h = estimates.HARDWARE.get(hw) or estimates.SINGLE_BUILD[hw]
         return h['p2wsh' if mode == 'segwit' else 'legacy'], f'not measured yet, so the rates of {h["name"]}, {h["build"]}, stand in'
     h = estimates.HARDWARE[key]
     return h['p2wsh' if mode == 'segwit' else 'legacy'], f'measured on {h["name"]}, {h["build"]}'
 
 
 def estimates_table(mode):
-    """Every level of the mode: its forger's bound, the signer's expected tries, and the time on each hardware."""
+    """Every level of the mode: its forger's bound, the signer's expected tries, and the time on each hardware. For an
+    open vault of the earlier SegWit lock, that lock's levels and figures; for one of the first lock, with no pins, the
+    one row of that lock, under the level its record names."""
     cols = [(k, lbl) for k, lbl in hardware_choices()]
     rows = []
-    for b in LEVELS[mode]:
-        lk = lock_of(mode, b)
+    earlier = mode == STATE['mode'] and earlier_open()
+    plain = plain_open() if mode == STATE['mode'] else None
+    for b in ([STATE['level']] if plain else EARLIER_LEVELS if earlier else LEVELS[mode]):
+        lk = lock_of(mode, b, earlier, plain)
         tries = lk.owner_tries() if mode == 'segwit' else sum(lk.figures()['tries'])
         cells = {}
         for k, _ in cols:
@@ -209,13 +252,19 @@ def estimates_table(mode):
 def estimate_now():
     r, src = rates_of(STATE['hardware'], STATE['mode'])
     if r is None: return dict(text=src, seconds=None)
-    s = estimates.seconds(STATE['mode'], lock_of(STATE['mode'], STATE['level']), r)
+    s = estimates.seconds(STATE['mode'], lock_of(STATE['mode'], STATE['level'], earlier_open(), plain_open()), r)
     return dict(seconds=s, when=estimates.when(s), source=src,
-                text=(f'Under a second' if s < 1 else f'About {estimates.when(s)}') + f' expected at level {STATE["level"]}, {src}.')
+                text=f'About {estimates.when(s)} expected at level {STATE["level"]}, {src}.')
 
 
 RATE_LINE = re.compile(r'^\s+(nonce|subset [123])\s+([\d,]+) tries a second(?: on one process,\s+([\d,]+) on \d+)?')
 P2WSH_RATE_LINE = re.compile(r'^\s+([\d,]+) tries a second \(')
+P2WSH_BUILD_LINE = re.compile(r'^(\S+): the search of SegWit PQSB')     # the build p2wsh rate measured: the faster of two
+
+
+def measured_build(out, default):
+    """The build `p2wsh rate` says it measured (solver.segwit_solver takes the faster of a GPU and a CPU build), else `default`."""
+    return next((m.group(1) for m in map(P2WSH_BUILD_LINE.match, out) if m), default)
 
 
 def measure_args(mode):
@@ -239,7 +288,7 @@ def api_measure(b):
         if code != 0: return
         if mode == 'segwit':
             got = [float(m.group(1).replace(',', '')) for m in map(P2WSH_RATE_LINE.match, out) if m]
-            if got: MEASURED[mode] = dict(rates=got[0], build=build)
+            if got: MEASURED[mode] = dict(rates=got[0], build=measured_build(out, build))
         else:
             got = {m.group(1): float((m.group(3) or m.group(2)).replace(',', '')) for m in map(RATE_LINE.match, out) if m}
             if len(got) == 4: MEASURED[mode] = dict(rates=[got[k] for k in ('nonce', 'subset 1', 'subset 2', 'subset 3')], build=build)
@@ -415,7 +464,8 @@ def kind_at(folder):
         with open(kind, encoding='utf-8', errors='replace') as f: k = f.read().split()
     except OSError:
         return None
-    if len(k) < 2 or k[0] not in MODES or k[1] not in LEVELS[k[0]] or (len(k) > 2 and k[2] not in NETWORKS): return None
+    if len(k) < 2 or k[0] not in MODES or (len(k) > 2 and k[2] not in NETWORKS): return None
+    if k[1] not in LEVELS[k[0]] and not (k[0] == 'segwit' and k[1] in EARLIER_LEVELS): return None
     if len(k) > 2: return k[0], k[1], k[2]
     network, why = lock_seen(folder)
     if why: raise VaultProblem(PROBLEM.format(FILES['lock'], why))
@@ -426,6 +476,7 @@ def kind_at(folder):
 VAULT_SEEN = {}                                  # a vault's folder: (what its files look like from outside, the check)
 VAULT_NOW = {}                                   # a vault's folder: (a digest of its files' contents, the check)
 CHECKED = ('lock', 'address', 'funding', 'outpoint', 'unsigned', 'spend', 'mined')      # the files the check reads
+NO_CHECK = dict(fault=None, spk=None, address='', coin=None, spent_by='', spend_hex='', lock_kind=None, lock_shape=None)
 BUSY = 'cannot be opened just now'
 
 
@@ -442,12 +493,16 @@ def _tx(data):
 
 
 def _levels(mode, lock):
-    """The levels whose lock this is, or None for a lock that is of no table: the first SegWit lock, with no pins."""
+    """The levels whose lock this is, in the table of its own kind (SegWit: the lock with tags, or the earlier lock with
+    pins), or None for a lock that is of no table: the first SegWit lock, with no pins."""
+    table = MODES[mode].LEVELS
     try:
-        shape = (tuple(lock.D), len(lock.coms), lock.k) if mode == 'segwit' else (tuple(lock.D), tuple(lock.t), lock.K, tuple(lock.Ns))
+        if mode != 'segwit': shape = (tuple(lock.D), tuple(lock.t), lock.K, tuple(lock.Ns))
+        elif p2wsh_tags.kind_of(lock) == 'tags': shape = (tuple(lock.D), len(lock.coms), lock.sched, lock.sizes, lock.cutoff)
+        else: shape, table = (tuple(lock.D), len(lock.coms), lock.k), EARLIER.LEVELS
     except AttributeError:
         return None
-    return [str(bits) for bits, v in MODES[mode].LEVELS.items() if tuple(v) == shape]
+    return [str(bits) for bits, v in table.items() if tuple(v) == shape]
 
 
 def _vault_check(k, f):
@@ -458,7 +513,7 @@ def _vault_check(k, f):
     it, and every other file must be about that lock: the level of the record, the saved address, the funding and its
     outpoint, the unsigned funding, the spend and its mined mark. The address is the lock's own, never the saved line."""
     mode, level, network = k
-    out = dict(fault=None, spk=None, address='', coin=None, spent_by='', spend_hex='')
+    out = dict(NO_CHECK)
 
     def bad(name, text):
         out.update(fault=(name, text), address='', coin=None); return out
@@ -473,6 +528,9 @@ def _vault_check(k, f):
         script = lock.script
     except Exception:                                                              # noqa: BLE001
         return bad('lock', f'does not hold the secrets of a {mode} PQSB lock')
+    if mode == 'segwit':
+        out.update(lock_kind=p2wsh_tags.kind_of(lock))
+        if out['lock_kind'] == 'plain': out.update(lock_shape=(tuple(lock.D), lock.n))      # of no table: its own figures
     levels = _levels(mode, lock)
     if levels is not None and level not in levels:
         return bad('kind', f'says {level} bits, and the lock in the folder is ' + (f'one of {levels[0]} bits' if levels else 'of no level of this version'))
@@ -557,7 +615,7 @@ def _vault_now(folder, k):
                 with open(path(name, folder), 'rb') as stream: f[name] = stream.read()
             except FileNotFoundError: f[name] = None
     except OSError:                                 # held by another program: nothing is shown, and it is looked at again
-        return dict(fault=(name, BUSY), spk=None, address='', coin=None, spent_by='', spend_hex='')
+        return dict(NO_CHECK, fault=(name, BUSY))
     h = hashlib.sha256(repr(k).encode())
     for name in CHECKED: h.update(b'-' if f[name] is None else b'+' + len(f[name]).to_bytes(8, 'big') + f[name])
     seen = VAULT_NOW.get(folder)
@@ -670,6 +728,7 @@ def _listed(name, d):
     has = lambda n: os.path.exists(os.path.join(d, FILES[n]))                          # noqa: E731
     sound = got and not problem
     return dict(name=name, path=d, mode=k[0], level=k[1], network=k[2], problem=problem,
+                lock=got.get('lock_kind') if got else None,                         # SegWit: tags, pins or plain
                 sats=got['coin'][2] if sound and got['coin'] else None,          # of the funding the lock here can spend
                 status='damaged' if problem else 'spent' if has('mined') else 'spend built' if got['spent_by'] else 'funded' if has('funding') else 'secrets set up',
                 mtime=os.path.getmtime(os.path.join(d, FILES['kind'])))
@@ -709,7 +768,8 @@ def api_vault(b):
     v = next((x for x in vaults() if x['name'] == str(b.get('name'))), None)
     if not v: raise ValueError('no such vault in the vaults folder')
     STATE['folder'] = v['path']                     # a damaged vault opens too, to say what is wrong with it
-    if v['mode'] in MODES and v['level'] in LEVELS[v['mode']]: STATE.update(mode=v['mode'], level=v['level'])
+    if v['mode'] in MODES and v['level'] in LEVELS[v['mode']] + (EARLIER_LEVELS if v['mode'] == 'segwit' else []):
+        STATE.update(mode=v['mode'], level=v['level'])
     if v['network'] in NETWORKS: STATE['network'] = v['network']
     return {'folder': v['path']}
 
@@ -753,8 +813,13 @@ def api_settings(b):
     if mode not in MODES: raise ValueError('mode: legacy or segwit')
     if b.get('network') not in NETWORKS: raise ValueError('network: main or regtest')
     level = str(b.get('level'))
-    if level not in LEVELS[mode]: raise ValueError(f'level: one of {", ".join(LEVELS[mode])}')
+    k = None
+    try: k = kind_at(folder)
+    except VaultProblem: pass
+    if level not in LEVELS[mode] and not (k and k[:2] == (mode, level)):          # an earlier vault keeps its own level
+        raise ValueError(f'level: one of {", ".join(LEVELS[mode])}')
     hw = str(b.get('hardware') or 'auto')
+    hw = estimates.RENAMED.get(hw, hw)
     if hw != 'auto' and hw not in estimates.HARDWARE: raise ValueError('hardware: one of the list')
     bitcoin_bin = os.path.expanduser(str(b.get('bitcoin_bin', STATE['bitcoin_bin']) or '').strip())
     if JOB['running']:
@@ -1369,7 +1434,7 @@ def _state():
     spent = bool(read_text('spend') or (got and got['spent_by']))                # nor does a vault that has its spend
     return dict(settings=dict(STATE), levels=LEVELS, default_level=DEFAULT_LEVEL, files={k: os.path.exists(path(k)) for k in FILES},
                 vaults=vaults(), vault=name, problem=problem,
-                folder_kind=folder_kind(), address=got['address'] if got and not got['fault'] and not spent else '',
+                folder_kind=folder_kind(), lock_kind=got.get('lock_kind') if got else None, address=got['address'] if got and not got['fault'] and not spent else '',
                 deposit='' if problem or spent else published_deposit(),
                 outpoint=read_text('outpoint'), unsigned=read_text('unsigned'), funding=read_text('funding'),
                 spend='' if problem else vault_spend(), funding_mined=False if problem else funding_mined(),
@@ -1852,6 +1917,8 @@ body:not(.learn) #learn { display: none; }
     <label>Hardware, for the time to sign<select id="hardware" onchange="save()"></select></label>
     <p class="estline wide" id="est_short" aria-live="polite"></p>
     <p class="note wide hidden" id="lowlvl">Levels under 80 bits suit a first try. For real value, choose 80 bits or more.</p>
+    <p class="note wide hidden" id="earlier">This vault holds SegWit PQSB's earlier lock, with pins. It is funded and spent as before,
+      and the times shown are that lock's. A new vault gets the lock with tags, which takes fewer tries to sign.</p>
   </div>
 </section>
 
@@ -2081,7 +2148,7 @@ document.addEventListener('click', e => { if (!e.target.closest('.fwrap')) menu(
 function openVault(name) { if (S && name && name !== S.vault) post('/api/vault', {name}); }
 const vname = x => x.name === '.' ? '(vaults folder)' : x.name;
 const vdesc = x => x.fresh ? 'New: choose its settings below, then set up its secrets' :
-  !x.mode ? 'Its record cannot be read' : `${MODE_NAME[x.mode]} PQSB · ${x.level} bits${x.network ? ' · ' + (x.network === 'main' ? 'mainnet' : 'regtest') : ''}`;
+  !x.mode ? 'Its record cannot be read' : `${MODE_NAME[x.mode]} PQSB · ${x.level} bits${x.network ? ' · ' + (x.network === 'main' ? 'mainnet' : 'regtest') : ''}${x.lock === 'pins' || x.lock === 'plain' ? ' · earlier lock' : ''}`;
 function vaultList(s) {
   const keep = shown(), cur = s.vault, all = s.vaults;
   const kept = x => x.status === 'damaged' || keep.includes(x.status);       // a damaged vault is never filtered away
@@ -2283,6 +2350,7 @@ async function refresh(force) {
   document.querySelectorAll('.mainonly').forEach(x => x.classList.toggle('hidden', reg));   // regtest funds from its node only
   el('machine').textContent = s.machine ? `This machine: ${s.machine}.` : '';
   el('lowlvl').classList.toggle('hidden', !(st.network === 'main' && st.mode === 'segwit' && Number(st.level) < 80));
+  el('earlier').classList.toggle('hidden', !(st.mode === 'segwit' && (s.lock_kind === 'pins' || s.lock_kind === 'plain')));
   const col = s.table.columns.find(c => c.key === st.hardware), hwn = !col ? 'the chosen hardware' : col.key === 'auto' ? 'this machine' : col.label;
   el('est_short').innerHTML = s.estimate.when
     ? `<b>${s.estimate.seconds < 1 ? 'Under a second' : 'About ' + esc(s.estimate.when)}</b> to sign at ${esc(st.level)} bits on ${esc(hwn)}, on average.`
@@ -2454,10 +2522,10 @@ def self_test(legacy_level='124', segwit_level='64'):
     check_('a request for another host name is refused', host_refused)
 
     folder = tempfile.mkdtemp(prefix='pqsb-app-', dir=vroot)
-    settings(folder, 'segwit', '80', 'm3-gpu')
+    settings(folder, 'segwit', '80', 'm3')
     _, s = req('/api/state')
-    check_('the estimate: SegWit level 80 on the M3 GPU, from the measured rate', '80' in s['estimate']['text']
-           and abs(s['estimate']['seconds'] - lock_of('segwit', '80').owner_tries() / estimates.P2WSH_M3) < 1, s['estimate']['text'])
+    check_('the estimate: SegWit level 80 on the M3, from the measured rate', '80' in s['estimate']['text']
+           and abs(s['estimate']['seconds'] - lock_of('segwit', '80').owner_tries() / estimates.P2WSH_M3_HYBRID) < 1, s['estimate']['text'])
     check_('the table: every SegWit level and every machine', len(s['table']['rows']) == len(LEVELS['segwit'])
            and len(s['table']['columns']) == 1 + len(estimates.HARDWARE))
     check_('a level of the other mode is refused', settings(folder, 'segwit', '124')[0] == 400)

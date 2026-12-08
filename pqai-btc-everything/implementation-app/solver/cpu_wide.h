@@ -130,23 +130,24 @@ QSB_INL void wide_limbs(uint64_t z[4], const uint32_t zs[8]) {
 
 /* ============================================================ SHA-256 on L tries at once */
 
-/* Out of line, so that the compiler leaves the vector registers clean in front of code that is not VEX-coded. */
+/* sha256_compress out of line: code that is not VEX-coded, called from code that is. The caller clears the upper
+ * halves of the vector registers first (wide_block1 and the engines' scalar()). */
 QSB_NOINL static void wide_compress1(uint32_t s[8], const uint32_t *m) { sha256_compress(s, m); }
 
 static const uint32_t WIDE_IV[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
 
 /* The block of mode 4's and mode 7's digests as gate_digest builds it: the job's 32 words with the locktime or
- * sequence number written in. */
+ * sequence number written in. The words are copied and the one or two that hold the four bytes changed (wi is below
+ * 16); a loop over the 32 words that tested each against wi was about a tenth of a try's time with one try a lane. */
 QSB_INL void wide_gate_words(const DevJob *j, int g, int d, uint32_t lock, uint32_t w[32]) {
     int nb = (int)j->g_blocks[g][d], at = (int)j->g_lock[g][d];
     uint32_t x = ((lock & 0xff) << 24) | ((lock & 0xff00) << 8) | ((lock >> 8) & 0xff00) | (lock >> 24);
     int wi = at >> 2, sh = 8 * (at & 3);
-    for (int i = 0; i < 32; i++) {
-        uint32_t v = i < 16 * nb ? j->g_w[g][d][i] : 0;
-        if (i == wi) v |= x >> sh;
-        if (sh && i == wi + 1) v |= x << (32 - sh);
-        w[i] = v;
-    }
+    memcpy(w, j->g_w[g][d], 16 * sizeof(uint32_t));
+    if (nb == 2) memcpy(w + 16, j->g_w[g][d] + 16, 16 * sizeof(uint32_t));
+    else memset(w + 16, 0, 16 * sizeof(uint32_t));
+    w[wi] |= x >> sh;
+    if (sh) w[wi + 1] |= x << (32 - sh);
 }
 
 /* One try a lane, each through the compression functions of the build. */
@@ -158,6 +159,7 @@ struct WideOne {
         QSB_MINL void get(int l, uint32_t x[8]) const { for (int i = 0; i < 8; i++) x[i] = s[l][i]; }
         QSB_MINL uint32_t top(int l) const { return s[l][0]; }
     };
+    QSB_INL void scalar() {}                     /* no vector register is in use: see WideVec */
     /* n blocks that every lane shares, from their schedules: four lanes at once where the build has the SHA-256
      * instructions (sha256_compress_kw_x4) */
     QSB_INL void kw(St &st, const uint32_t (*kw)[64], uint32_t n) {
@@ -240,10 +242,27 @@ template <int L> struct WideVec {
         QSB_MINL void get(int l, uint32_t x[8]) const { for (int i = 0; i < 8; i++) x[i] = w[i][l]; }
         QSB_MINL uint32_t top(int l) const { return w[0][l]; }
     };
+    /* In front of a call of sha256_x86.h's code from the code for 8 or 16 lanes: vzeroupper, which clears the upper
+     * halves of the first 16 vector registers. While one of them is set, every instruction that is not VEX-coded
+     * waits for the old value of the register it writes. g++ 13 emits no vzeroupper of its own at the calls of
+     * wide_compress1 from that code. The registers are named as changed, so the compiler keeps no vector in them
+     * across this point. */
+    QSB_INL void scalar() {
+#if defined(__x86_64__) && defined(QSB_X86_SHA)
+        if constexpr (L > 4)
+            __asm__ volatile("vzeroupper" : : : "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+                             "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+#endif
+    }
     /* Every lane set to x. Written as a loop, which g++ 13 turns into one broadcast; from a vector expression
-     * (a vector of zeros plus x, or a shuffle of x) it sets the 16 lanes one by one. */
+     * (a vector of zeros plus x, or a shuffle of x) it sets the 16 lanes one by one.
+     *
+     * This loop and the loops of a fixed few turns over the arrays of vectors below (w, s, v) are marked QSB_UNROLL.
+     * Without the mark g++ -O2 kept some of them as loops, and an array a loop indexes stays in memory; -O3 unrolled
+     * them by itself. */
     QSB_INL void dup(V &v, uint32_t x) {
         alignas(64) uint32_t t[L];
+        QSB_UNROLL
         for (int l = 0; l < L; l++) t[l] = x;
         v = WIDE_LD(t);
     }
@@ -293,15 +312,19 @@ template <int L> struct WideVec {
     }
     QSB_INL void finish_v(const V in[8], St &out) {
         V w[16], s[8];
+        QSB_UNROLL
         for (int i = 0; i < 8; i++) { w[i] = in[i]; dup(s[i], WIDE_IV[i]); }
         dup(w[8], 0x80000000);
+        QSB_UNROLL
         for (int i = 9; i < 15; i++) dup(w[i], 0);
         dup(w[15], 256);
         block(s, s, 0, w);
+        QSB_UNROLL
         for (int i = 0; i < 8; i++) WIDE_ST(out.w[i], s[i]);
     }
     QSB_INL void finish(const St &in, St &out) {
         V s[8];
+        QSB_UNROLL
         for (int i = 0; i < 8; i++) s[i] = WIDE_LD(in.w[i]);
         finish_v(s, out);
     }
@@ -321,6 +344,7 @@ template <int L> struct WideVec {
             if (sh && i == wi + 1) t |= x << (32 - sh);
             w[i] = t;
         }
+        QSB_UNROLL
         for (int i = 0; i < 8; i++) { dup(s[i], j->g_mid[g][d][i]); dup(v[i], j->g_pre[g][d][i]); }
         block(s, v, (int)j->g_skip[g][d], w);
         if (kw2) kw_v(s, kw2);
@@ -424,6 +448,12 @@ typedef struct {
     uint32_t *cols;                              /* the same as cols[stride i + x] */
     void *buckets;                               /* for each worker, SUB_FULL_MAX + 2 buckets of WIDE_BUCKET_BYTES */
 } WideSub;
+
+/* One block into s through sha256_compress, from the code of engine E. */
+template <class E> QSB_INL void wide_block1(uint32_t s[8], const uint32_t *m) {
+    E::scalar();
+    wide_compress1(s, m);
+}
 
 template <class E> struct WideBucket {
     typename E::St st;                           /* the states of the waiting tries at the bucket's block */
@@ -572,7 +602,7 @@ template <class E> QSB_INL void wide_sub_worker(const SubJob *j, const WideSub *
             dm[k] = (int)(j->cofs + j->pos[c[k]]) - k * SUB_PUSH;
             while (sb[k] + 64 <= (uint32_t)dm[k]) {
                 wide_sub_words(j, dm, k, sb[k], w);
-                wide_compress1(S[k], w);
+                wide_block1<E>(S[k], w);
                 sb[k] += 64;
             }
             for (int i = 0; i < 8; i++) S[k + 1][i] = S[k][i];
@@ -585,13 +615,13 @@ template <class E> QSB_INL void wide_sub_worker(const SubJob *j, const WideSub *
             if (bx == nq || (uint32_t)dm[P - 2] > 64 * bx) {
                 /* the last deletion at q, where the shared end starts; or an earlier deletion in the same block,
                  * whose words are gathered for this subset alone */
-                while (tm < 64 * bx) { wide_sub_words(j, dm, P - 1, tm, w); wide_compress1(T, w); tm += 64; }
+                while (tm < 64 * bx) { wide_sub_words(j, dm, P - 1, tm, w); wide_block1<E>(T, w); tm += 64; }
                 uint32_t st[8];
                 for (int i = 0; i < 8; i++) st[i] = T[i];
                 if (bx < nq) {
                     dm[P - 1] = (int)t->dml[x];
                     wide_sub_words(j, dm, P, tm, w);
-                    wide_compress1(st, w);
+                    wide_block1<E>(st, w);
                     wide_sub_push<E>(j, t, bks, bx + 1, st, r, hit_cnt, hits);
                 } else wide_sub_push<E>(j, t, bks, nq, st, r, hit_cnt, hits);
                 x++; r++; left--;
@@ -602,7 +632,7 @@ template <class E> QSB_INL void wide_sub_worker(const SubJob *j, const WideSub *
             const int x0 = x;
             int k = 0;
             while (k < (int)L && x < n && left && t->blk[x] < nq) {
-                while (tm < 64 * t->blk[x]) { wide_sub_words(j, dm, P - 1, tm, w); wide_compress1(T, w); tm += 64; }
+                while (tm < 64 * t->blk[x]) { wide_sub_words(j, dm, P - 1, tm, w); wide_block1<E>(T, w); tm += 64; }
                 lanes.set(k, T);
                 k++; x++; left--;
             }

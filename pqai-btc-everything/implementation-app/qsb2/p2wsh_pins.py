@@ -22,20 +22,25 @@ from .script import (push, num, encode_num, count_ops, separators_after, OP_ROLL
                      OP_CHECKSIG, OP_1)
 
 # level: (lengths of T by position, commitments, pinned positions), a few of the layouts of a search over 7 to 10
-# positions, 1 to 6 pins and up to 127 commitments (docs/pins.md). 64 to 88: 9 positions, 79 commitments, 4 pins,
-# position 0 a byte shorter for each 8 bits. 87 and 95: 8 positions, 88 commitments, 6 pins, a bit below 88 and 96
-# for a quarter of the tries; at 95 position 1 is shorter too.
+# positions, 1 to 6 pins and up to 127 commitments (docs/pins.md). A level is named by the whole bits of its bound.
+# 64 to 88: 9 positions, 79 commitments, 4 pins, position 0 a byte shorter for each 8 bits. 77, 85 and 93: 8 positions,
+# 99 commitments, 5 pins. 79, 87 and 95: 8 positions, 88 commitments, 6 pins; at 95 position 1 is shorter too (54 then
+# seven of 59 is the same bound and the same tries). The levels of 8 positions fall between those of 9.
 LEVELS = {
     64: ((58,) + (59,) * 8, 79, 4),
     72: ((57,) + (59,) * 8, 79, 4),
+    77: ((56,) + (59,) * 7, 99, 5),
+    79: ((56,) + (59,) * 7, 88, 6),
     80: ((56,) + (59,) * 8, 79, 4),
+    85: ((55,) + (59,) * 7, 99, 5),
     87: ((55,) + (59,) * 7, 88, 6),
     88: ((55,) + (59,) * 8, 79, 4),
+    93: ((54,) + (59,) * 7, 99, 5),
     95: ((55, 58) + (59,) * 6, 88, 6),
 }
 # (commitments, positions, pins): the part of the signer's solutions that leave (h - k)! arrangements, sample(n, h, k)
 # over 20,000 solutions
-KEPT = {(79, 9, 4): 0.952, (88, 8, 6): 0.947}
+KEPT = {(79, 9, 4): 0.952, (88, 8, 6): 0.947, (99, 8, 5): 0.967}
 
 
 def script_of(coms, pub, limits, k, gates=True):

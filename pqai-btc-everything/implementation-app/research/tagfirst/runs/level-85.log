@@ -1,0 +1,11 @@
+level 85: AllBlClllllf 424, 82 commitments, cap 2; run at [57, 59, 59, 59, 59, 59, 59, 59, 59] (target [56, 59, 59, 59, 59, 59, 59, 59, 59]); expected 2^25.96 tries, about 1 s here
+  5,767,168 tries, 2^22.46, 0.1 s in the solver; arrangements left 1; library True, one satoshi less False; relay hold; 49 items, 1,065 vB; as expected: True
+  88,342,528 tries, 2^26.40, 1.8 s in the solver; arrangements left 2; library True, one satoshi less False; relay hold; 49 items, 1,065 vB; as expected: True
+  61,865,984 tries, 2^25.88, 1.2 s in the solver; arrangements left 2; library True, one satoshi less False; relay hold; 49 items, 1,065 vB; as expected: True
+  233,570,304 tries, 2^27.80, 4.7 s in the solver; arrangements left 1; library True, one satoshi less False; relay hold; 49 items, 1,065 vB; as expected: True
+  26,476,544 tries, 2^24.66, 0.5 s in the solver; arrangements left 2; library True, one satoshi less False; relay hold; 49 items, 1,065 vB; as expected: True
+  4,980,736 tries, 2^22.25, 0.1 s in the solver; arrangements left 1; library True, one satoshi less False; relay hold; 49 items, 1,065 vB; as expected: True
+  36,175,872 tries, 2^25.11, 0.6 s in the solver; arrangements left 2; library True, one satoshi less False; relay hold; 49 items, 1,065 vB; as expected: True
+  115,081,216 tries, 2^26.78, 2.2 s in the solver; arrangements left 2; library True, one satoshi less False; relay hold; 49 items, 1,065 vB; as expected: True
+  23,855,104 tries, 2^24.51, 0.5 s in the solver; arrangements left 2; library True, one satoshi less False; relay hold; 49 items, 1,065 vB; as expected: True
+  27,262,976 tries, 2^24.70, 0.5 s in the solver; arrangements left 1; library True, one satoshi less False; relay hold; 49 items, 1,065 vB; as expected: True

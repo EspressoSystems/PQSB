@@ -162,6 +162,20 @@ class Lock:
         last = ecc.der(*ecc.sign(self.key, dig[-1]))
         return [last] + [x for g in reversed(groups) for x in g] + [self.script]
 
+    def spend_vsize(self, out_script):
+        """The most virtual bytes a spend paying one output with out_script can take: every witness item at its
+        longest. T has its position's length, and only the last signature (71 to 73 bytes) and a position's number
+        (0 or 1 byte up to 128 entries) can be shorter, so a spend is at most 1 vB under this. 1,130 with 10 positions
+        over 90 entries and a P2WPKH output; 12 more for a P2WSH or Taproot output. The locks made later have their
+        own: their witnesses hold tags and other numbers."""
+        items = [73]
+        for i in range(self.h): items += [self.D[i], 33, len(self.openings[0]), 33, len(encode_num(self.n - 1))]
+        items.append(len(self.script))
+        size = lambda n: 1 if n < 253 else 3                               # a length's own bytes
+        witness = 2 + size(len(items)) + sum(size(n) + n for n in items)   # the marker and flag, the count, the items
+        base = 4 + 1 + 41 + 1 + 8 + size(len(out_script)) + len(out_script) + 4
+        return -(-(4 * base + witness) // 4)
+
     # ---- figures
     def owner_tries(self):
         return 1 / (pr.ff(self.n, self.h) * math.prod(pr.p_exact(D) for D in self.D))

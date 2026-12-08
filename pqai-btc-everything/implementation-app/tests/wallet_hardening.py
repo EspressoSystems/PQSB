@@ -1,6 +1,7 @@
 """Run with python3 tests/wallet_hardening.py. Uses only dummy vaults and synthetic transactions."""
 import io
 import json
+import math
 import multiprocessing
 import os
 import sys
@@ -99,7 +100,8 @@ class FundingValueTests(unittest.TestCase):
             spend.inputs.append(txm.Input(fund.txid(), 0))
             spend.inputs[0].witness = [lock.script]
             spend.outputs = [(98_000, b'')]
-            def build(*args):
+            def build(*args, pair):
+                self.assertIsNone(pair)
                 funding.write_text('changed during search')
                 return spend
             args = SimpleNamespace(funding=str(funding), outpoint=f'{fund.txid()}:0', amount=100_000,
@@ -908,6 +910,115 @@ class WalletTests(unittest.TestCase):
         legacy = self.vault(self.b, 'legacy')
         (self.b / app.FILES['kind']).write_text('legacy 124 regtest\n')
         self.assertIn('says 124 bits, and the lock in the folder is one of 92 bits', app.state()['problem'])
+
+    def earlier_vault(self, folder, level='80', network='regtest', lock=None):
+        """A SegWit vault as an earlier release left it: the lock with pins, its file, record and address."""
+        from qsb2 import p2wsh_pins, tx as txm
+        lock = lock or p2wsh_pins.PinLock.level(int(level))
+        folder.mkdir(exist_ok=True)
+        (folder / app.FILES['lock']).write_text(json.dumps(p2wsh_pins.to_json(lock, network)))
+        (folder / app.FILES['kind']).write_text(f'segwit {level} {network}\n')
+        (folder / app.FILES['address']).write_text(txm.p2wsh_address(network, lock.script) + '\n')
+        app.STATE.update(folder=str(folder), mode='segwit', level=level, network=network)
+        return lock
+
+    def test_a_new_segwit_vault_holds_the_lock_with_tags(self):
+        from qsb2 import p2wsh_tags
+        lock = self.vault(self.a)
+        self.assertIsInstance(lock, p2wsh_tags.TagLock)
+        self.assertEqual(json.loads((self.a / app.FILES['lock']).read_text())['lock'], 'p2wsh-tags')
+        s = app.state()
+        self.assertEqual((s['problem'], s['lock_kind'], [v['lock'] for v in s['vaults']]), ('', 'tags', ['tags']))
+        self.assertFalse(app.earlier_open())
+        self.assertEqual(s['vbytes']['spend'], lock.spend_vsize(bytes(22)))
+        app.STATE['hardware'] = 'm3'
+        self.assertAlmostEqual(app.state()['estimate']['seconds'], p2wsh_tags.TagLock.level(64).owner_tries() / app.estimates.P2WSH_M3_HYBRID)
+
+    def test_a_vault_of_the_earlier_lock_is_sound_and_keeps_its_own_figures(self):
+        from qsb2 import p2wsh_pins, p2wsh_tags, tx as txm
+        lock = self.earlier_vault(self.a, network='main')
+        app.STATE['hardware'] = 'm3'
+        s = app.state()
+        self.assertEqual((s['problem'], s['folder_kind'], s['lock_kind']), ('', ('segwit', '80'), 'pins'))
+        self.assertEqual(s['address'], txm.p2wsh_address('main', lock.script))             # paid as before
+        self.assertEqual([(v['status'], v['lock']) for v in s['vaults']], [('secrets set up', 'pins')])
+        self.assertTrue(app.earlier_open())
+        old, new = p2wsh_pins.PinLock.level(80), p2wsh_tags.TagLock.level(80)
+        self.assertAlmostEqual(s['estimate']['seconds'], old.owner_tries() / app.estimates.P2WSH_M3_HYBRID)   # the earlier lock's tries
+        self.assertGreater(s['estimate']['seconds'], 10 * new.owner_tries() / app.estimates.P2WSH_M3_HYBRID)
+        self.assertEqual(s['vbytes']['spend'], old.spend_vsize(bytes(22)))                 # and its size: 1,061 vB, not 1,180
+        self.assertNotEqual(old.spend_vsize(bytes(22)), new.spend_vsize(bytes(22)))
+        row = next(r for r in s['table']['rows'] if r['level'] == '80')
+        self.assertAlmostEqual(row['log2_tries'], round(math.log2(old.owner_tries()), 2))
+        self.assertEqual([r['level'] for r in s['table']['rows']], app.EARLIER_LEVELS)
+        app.api_settings(dict(mode='segwit', network='main', level='80', hardware='m3'))   # its settings are taken as they are
+        with self.assertRaisesRegex(ValueError, 'settings are fixed'):
+            app.api_settings(dict(mode='segwit', network='main', level='88', hardware='m3'))
+        self.funding(self.a, txm.script_of_address(s['address'], 'main'), 70_000)
+        (self.a / app.FILES['outpoint']).write_text(f"{'11' * 32}:0 70000\n".replace('11' * 32, txm.parse_tx(bytes.fromhex((self.a / app.FILES['funding']).read_text().strip())).txid()))
+        s = app.state()
+        self.assertEqual((s['problem'], [(v['status'], v['sats'], v['lock']) for v in s['vaults']]), ('', [('funded', 70_000, 'pins')]))
+
+    def test_the_level_of_an_earlier_vault_is_checked_against_the_earlier_table(self):
+        from qsb2 import p2wsh_pins
+        self.earlier_vault(self.a, level='64')
+        self.assertEqual(app.state()['problem'], '')
+        (self.a / app.FILES['kind']).write_text('segwit 95 regtest\n')
+        self.assertIn('LOCK.kind.txt says 95 bits, and the lock in the folder is one of 64 bits', app.state()['problem'])
+        self.earlier_vault(self.b, level='87')                             # 8 positions and 6 pins: no layout of the lock with tags
+        self.assertEqual((app.state()['problem'], app.state()['lock_kind']), ('', 'pins'))
+        odd = p2wsh_pins.PinLock.generate((59,) * 6, 40, 2)               # a lock with pins of no level
+        self.earlier_vault(self.b, level='80', lock=odd)
+        self.assertIn('of no level of this version', app.state()['problem'])
+
+    def test_a_vault_of_the_first_lock_with_no_pins_still_opens(self):
+        from qsb2 import p2wsh, tx as txm
+        lock = p2wsh.Lock.generate((59,) * 10, 88)
+        self.a.mkdir(exist_ok=True)
+        (self.a / app.FILES['lock']).write_text(json.dumps(p2wsh.to_json(lock, 'regtest')))
+        (self.a / app.FILES['kind']).write_text('segwit 80 regtest\n')
+        (self.a / app.FILES['address']).write_text(txm.p2wsh_address('regtest', lock.script) + '\n')
+        app.STATE.update(folder=str(self.a), mode='segwit', level='80', network='regtest')
+        s = app.state()
+        self.assertEqual((s['problem'], s['lock_kind'], s['address']), ('', 'plain', txm.p2wsh_address('regtest', lock.script)))
+
+    def test_a_vault_of_the_first_lock_is_quoted_its_own_size_and_time_not_the_pinned_locks(self):
+        from qsb2 import estimates, p2wsh, p2wsh_pins, tx as txm
+        lock = p2wsh.Lock.generate()                                       # the first lock's level 80: 10 positions over 90 entries
+        self.a.mkdir(exist_ok=True)
+        (self.a / app.FILES['lock']).write_text(json.dumps(p2wsh.to_json(lock, 'regtest')))
+        (self.a / app.FILES['kind']).write_text('segwit 80 regtest\n')
+        (self.a / app.FILES['address']).write_text(txm.p2wsh_address('regtest', lock.script) + '\n')
+        app.STATE.update(folder=str(self.a), mode='segwit', level='80', network='regtest', hardware='m3')
+        spk = b'\x00\x14' + bytes(20)
+        spend = txm.Tx(2, 0); spend.inputs.append(txm.Input('ab' * 32, 0)); spend.outputs.append((1, spk))
+        items = [bytes(73)]                                                # a spend of this lock with every item at its longest
+        for i in reversed(range(lock.h)): items += [bytes(lock.D[i]), bytes(33), lock.openings[0], bytes(33), b'\x59']
+        spend.inputs[0].witness = items + [lock.script]
+        pinned = p2wsh_pins.PinLock.level(80)
+        self.assertGreater(spend.vsize(), pinned.spend_vsize(spk))         # 1,130 vB against 1,061: the quote that was refused
+        s = app.state()
+        self.assertEqual((s['problem'], s['lock_kind']), ('', 'plain'))
+        self.assertEqual(s['vbytes']['spend'], spend.vsize())
+        to = txm.p2wsh_address('regtest', bytes(40))                       # a P2WSH address: 12 bytes of script more
+        self.assertEqual(app.api_spend_size(dict(to=to))['vbytes'], spend.vsize() + 12)
+        self.assertEqual([r['level'] for r in s['table']['rows']], ['80'])
+        self.assertEqual(s['table']['rows'][0]['log2_tries'], round(math.log2(lock.owner_tries()), 2))
+        self.assertGreater(s['table']['rows'][0]['log2_tries'], math.log2(pinned.owner_tries()) + 5)
+        self.assertAlmostEqual(s['estimate']['seconds'], lock.owner_tries() / estimates.P2WSH_M3_HYBRID, delta=1)
+        self.assertGreaterEqual(math.ceil(1 * s['vbytes']['spend']), spend.vsize())   # 1 sat/vB quotes a fee the signer writes
+
+    def test_the_two_kinds_of_segwit_vault_are_listed_side_by_side(self):
+        self.earlier_vault(self.a, level='88')
+        self.vault(self.b)
+        s = app.state()
+        self.assertEqual(sorted((v['level'], v['lock'], v['status']) for v in s['vaults']),
+                         [('64', 'tags', 'secrets set up'), ('88', 'pins', 'secrets set up')])
+        self.assertEqual(s['lock_kind'], 'tags')                           # the open vault is the new one
+        self.assertEqual([r['level'] for r in s['table']['rows']], app.LEVELS['segwit'])
+        app.api_vault(dict(name=self.a.name))
+        s = app.state()
+        self.assertEqual((s['lock_kind'], s['settings']['level'], s['problem']), ('pins', '88', ''))
 
     def test_a_steps_result_is_kept_only_if_it_pays_the_lock_that_is_there_now(self):
         from qsb2 import tx as txm

@@ -18,11 +18,13 @@ three improvements:
   A spend at that level was mined on mainnet in block 978,560.
 * **A tradeoff between signing time and forgery resistance.** Raising Legacy PQSB's forgery target to about 132
   bits requires about 2^35.2 signing trials: about 11 s expected on one RTX 5090, where three spends took 8 to 20 s.
-  Legacy PQSB comes at seven levels, from 92 to 140 bits, and SegWit PQSB at six, from 64 to 95.
+  Legacy PQSB comes at seven levels, from 92 to 140 bits, and SegWit PQSB at ten, from 64 to 95.
 * **SegWit compatibility with mempool propagation.** SegWit PQSB fits the standard P2WSH relay limits, so any
   node relays its spends; QSB and PQB require nonstandard legacy Script. At an 80-bit classical forgery target it
-  requires about 2^31.8 signing trials: under a second on one RTX 5090 and about 73 s on a MacBook M3's GPU. A spend
-  at level 88 was mined on mainnet, as were three spends of the lock without pins that came before it.
+  requires about 2^27.5 signing trials: by the rates measured on this lock, under a second on one RTX 5090, about
+  3 s on a MacBook M3's GPU and about 2 s on its CPU build. That is the lock with tags over groups, which has been
+  spent on regtest at level 80 and not on mainnet. A spend of the lock with pins before it was mined on mainnet at
+  level 88, as were three spends of the lock without pins before that.
 
 The level tables below give each setting's figures, and [`docs/`](docs/) what was measured and what is estimated.
 Computation costs are separate from Bitcoin transaction fees.
@@ -33,7 +35,11 @@ Computation costs are separate from Bitcoin transaction fees.
 
 * Nothing here has been audited.
 * The forgery figures rest on our security arguments and on the assumptions in [`docs/security.md`](docs/security.md).
-  No proof has been machine-checked for these scripts.
+  For SegWit PQSB's lock at levels 64, 72, 80 and 88 the bound and the pool rule are machine-checked on a model with
+  entries as indices, not on the script ([`docs/tags.md`](docs/tags.md), "What is proved"). The part of the signer's
+  solutions that is kept is simulated, and the script and the software that makes and spends a lock are tested, not
+  proved. No proof has been machine-checked for Legacy
+  PQSB's script.
 * Legacy PQSB's list selections have no clamp; that every accepted spend selects the disclosed entries is an
   argument, tried by the tests, not a proof.
 * A mistake in a script, in key generation, or in the handling of `lock.json` can lose the coins for good.
@@ -46,23 +52,38 @@ Run every step on regtest first, then lock a small amount.
 A level is the classical forgery work, in bits: a forger who holds the openings of one spend succeeds with chance at
 most 2^-level a try. The signer's tries are the expected tries to find a spend.
 
-**SegWit PQSB: the P2WSH lock with pins** ([`docs/pins.md`](docs/pins.md)). The spend is standard: any node relays it.
+**SegWit PQSB: the P2WSH lock with tags over groups** ([`docs/tags.md`](docs/tags.md)). The spend is standard: any
+node relays it.
 
-The table is a subset of the possible settings: a search over 7 to 10 positions, 1 to 6 pins and up to 127
-commitments finds many layouts within P2WSH's limits, and these are some of those that need the fewest tries for
-their level. Levels 87 and 95 use 8 positions and 6 pins: about a bit below 88 and 96, for a quarter of the tries.
+A tag covers a group of two or three positions, and a spend is published only if it leaves a forger at most the cap
+of arrangements. The table is a subset of the possible settings: for each level, the layout with the fewest signer's
+tries within half a bit of the bound, from a search over 2 to 4 groups, 7 to 10 positions and caps 1 to 6.
 
-| level | positions | commitments | pins | lengths of T | bytes | signer's tries | RTX 5090 | MacBook M3, GPU |
-|---|---|---|---|---|---|---|---|---|
-| 64 | 9 | 79 | 4 | 58, 8 × 59 | 1,985 | 2^15.79 | under a second | under a second |
-| 72 | 9 | 79 | 4 | 57, 8 × 59 | 1,985 | 2^23.79 | under a second | under a second |
-| 80 | 9 | 79 | 4 | 56, 8 × 59 | 1,985 | 2^31.79 | under a second | 73 s |
-| 87 | 8 | 88 | 6 | 55, 7 × 59 | 2,176 | 2^37.79 | 59 s | 77 min |
-| 88 | 9 | 79 | 4 | 55, 8 × 59 | 1,985 | 2^39.79 | 4 min | 5.2 hours |
-| 95 | 8 | 88 | 6 | 55, 58, 6 × 59 | 2,176 | 2^45.79 | 4.2 hours | 14 days |
+| level | positions | commitments | cap | lengths of T | bytes | signer's tries | RTX 5090 | MacBook M3, GPU | MacBook M3, CPU build |
+|---|---|---|---|---|---|---|---|---|---|
+| 64 | 8 | 113 | 1 | 58, 7 × 59 | 2,686 | 2^11.46 | under a second | under a second | under a second |
+| 72 | 8 | 113 | 1 | 57, 7 × 59 | 2,686 | 2^19.46 | under a second | under a second | under a second |
+| 77 | 9 | 82 | 4 | 57, 8 × 59 | 2,036 | 2^24.90 | under a second | under a second | under a second |
+| 79 | 8 | 113 | 2 | 56, 7 × 59 | 2,686 | 2^26.99 | under a second | 2 s | 2 s |
+| 80 | 8 | 113 | 1 | 56, 7 × 59 | 2,686 | 2^27.46 | under a second | 3 s | 2 s |
+| 85 | 9 | 82 | 4 | 56, 8 × 59 | 2,036 | 2^32.90 | 1 s | 2 min | 95 s |
+| 87 | 8 | 113 | 2 | 55, 7 × 59 | 2,686 | 2^34.99 | 6 s | 10 min | 7 min |
+| 88 | 8 | 113 | 1 | 55, 7 × 59 | 2,686 | 2^35.46 | 9 s | 14 min | 9 min |
+| 93 | 9 | 82 | 4 | 55, 8 × 59 | 2,036 | 2^40.90 | 6 min | 10 hours | 6.7 hours |
+| 95 | 8 | 113 | 2 | 54, 7 × 59 | 2,686 | 2^42.99 | 27 min | 43 hours | 29 hours |
 
-Every script has 201 operations. The forger's exact bounds are in [`docs/pins.md`](docs/pins.md). The
-first SegWit PQSB, the P2WSH lock without pins ([`docs/p2wsh.md`](docs/p2wsh.md)), is no longer built.
+Every script has 201 operations and three groups, and the bound of level L is 2^-L.00. The times are the tries over
+rates measured on this lock at level 80: 5.40 billion tries a second on the RTX 5090, the average of five runs of
+about 20 s ([`../benchmarks/rtx5090-segwit-tags.md`](../benchmarks/rtx5090-segwit-tags.md)), and on the M3 57.1
+million on its GPU and 85.0 million on its 8 CPU cores with the SHA-256 instructions
+([`../benchmarks/macbook-m3-hybrid.md`](../benchmarks/macbook-m3-hybrid.md)). With both of the M3's builds at once
+(`--hybrid`) the rate was 141.4 million, 0.6 of the CPU build's time. They are estimates: no spend above level 80 has
+run at its real lengths. [`docs/tags.md`](docs/tags.md) has what is proved, simulated, measured and not yet run.
+
+**Locks made before.** SegWit PQSB's earlier lock, with pins ([`docs/pins.md`](docs/pins.md)), is no longer made. It
+needs 6.9 to 20 times more tries at the level of the same name. A lock with pins that is already funded is not
+affected and is spent as before: `p2wsh spend` and the PQSB builder load its `LOCK.json` as the lock it is. The same
+holds for the first SegWit PQSB, the P2WSH lock without pins ([`docs/p2wsh.md`](docs/p2wsh.md)).
 
 **Legacy PQSB: the legacy lock with four components** ([`docs/legacy.md`](docs/legacy.md)). A nonce component and three
 subset components over one list of secrets, each with its own vector of committed scalars. Both transactions are
@@ -127,7 +148,8 @@ bitcoin-cli sendrawtransaction $(cat lock.spend.hex)
 
 `spend` searches with the GPU build when there is one, then a CPU build with the SHA-256 instructions (ARM, or x86-64
 with the SHA extensions), then the CPU build. The spend is about
-1,060 vB (1,076 vB at levels 87 and 95) and standard, so any node relays it.
+1,180 vB (1,065 vB at levels 77, 85 and 93) and standard, so any node relays it. `spend` also takes a `lock.json` of
+an earlier SegWit lock, with pins or with none, and spends it as before.
 
 **Legacy PQSB.**
 
@@ -161,7 +183,12 @@ publish the page; `python3 tests/scan.py` tests it (end to end on regtest with `
 
 ## What has run
 
-* SegWit PQSB, the lock with pins, at level 88: spent on mainnet in block 978,542 ([`docs/pins.md`](docs/pins.md));
+* SegWit PQSB, the lock with tags: six spends at level 80 at its real lengths on regtest on a MacBook M3, each
+  accepted by the mempool under the default relay rules and mined, without the consensus library
+  ([`../benchmarks/macbook-m3-hybrid.md`](../benchmarks/macbook-m3-hybrid.md), section 6); not spent on mainnet. With the CPU build, ten spends of each level's layout
+  from test locks, each accepted by Bitcoin Core's consensus library and within the relay limits: at their real
+  lengths for levels 64 to 80, at shorter lengths for 85 to 95 ([`docs/tags.md`](docs/tags.md)).
+* SegWit PQSB's earlier lock, with pins, at level 88: spent on mainnet in block 978,542 ([`docs/pins.md`](docs/pins.md));
   `python3 tests/pins.py` checks the spend from its two transactions. On regtest, at their real lengths: level 64
   with the CPU build; ten spends at level 80 and one at 88 with the GPU build on an RTX 5090; seven at level 80 on a
   MacBook M3's GPU, two of them with the faster Metal build, 75 and 78 s in the solver.
@@ -181,7 +208,8 @@ publish the page; `python3 tests/scan.py` tests it (end to end on regtest with `
 | path | what it is |
 |---|---|
 | `qsb2/predicate.py` | the short-distance predicate and its ECDSA form; the correction delta; the chances of a try |
-| `qsb2/p2wsh_pins.py` | SegWit PQSB, the P2WSH lock with pins, and its levels: script, picks and pins, the signer's choice, witness, lock files |
+| `qsb2/p2wsh_tags.py` | SegWit PQSB, the P2WSH lock with tags over groups, and its levels: script, schedule and joins, the signer's choice of tags, the arrangements a spend leaves, witness, lock files of this lock and of the earlier ones |
+| `qsb2/p2wsh_pins.py` | SegWit PQSB's earlier lock, with pins, and its levels: no longer made, still loaded and spent |
 | `qsb2/p2wsh.py` | what SegWit PQSB builds on: key generation, the gates, digests, the signer's test and search; the P2WSH lock without pins |
 | `qsb2/legacy_four.py` | Legacy PQSB and its levels: script, figures, search on every core, scriptSig |
 | `qsb2/legacy_four_solver.py` | Legacy PQSB's jobs for the solver, modes 7 and 8, and its runs |
@@ -197,8 +225,8 @@ publish the page; `python3 tests/scan.py` tests it (end to end on regtest with `
 | `solver/` | the search kernels: CUDA and CPU builds of one source, and a Metal build for Apple silicon (`search.metal`) |
 | `verifier/` | a Rust check through libbitcoinconsensus |
 | `mainnet/` | the fundings and the spends on mainnet, of both modes, as hex |
-| `docs/` | [`pins.md`](docs/pins.md), [`p2wsh.md`](docs/p2wsh.md), [`legacy.md`](docs/legacy.md), [`security.md`](docs/security.md), [`mainnet.md`](docs/mainnet.md) |
-| `tests/run.py`, `tests/pins.py`, `tests/scan.py`, `tests/once.py` | the tests; `tests/scan.py` is the explorer's, `tests/once.py` those of a lock spent once |
+| `docs/` | [`tags.md`](docs/tags.md), [`pins.md`](docs/pins.md), [`p2wsh.md`](docs/p2wsh.md), [`legacy.md`](docs/legacy.md), [`security.md`](docs/security.md), [`mainnet.md`](docs/mainnet.md) |
+| `tests/run.py`, `tests/tags.py`, `tests/pins.py`, `tests/scan.py`, `tests/once.py` | the tests; `tests/tags.py` is the lock with tags' and the earlier locks' files, `tests/pins.py` the lock with pins', `tests/scan.py` the explorer's, `tests/once.py` those of a lock spent once |
 
 ## Terms
 

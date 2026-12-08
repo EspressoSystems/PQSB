@@ -2,7 +2,7 @@
 Practical Quantum Safe Bitcoin: Lean 4 formalization.
 
 Expected signing and forgery work: Section 4.5 (Proposition 2 and the forgery work),
-Section 7.1 ("Signing work"), and Section 7.2.3 / Appendix E (the trial counts `Q_i`).
+Section 6.1 ("Signing work"), and Section 6.2.3 / Appendix E (the trial counts `Q_i`).
 
 The model is the paper's independent-trial model. One nonce attempt runs the slots in
 order and stops at the first failure. Slot `i` is reached with probability `∏_{j<i} θ_j`
@@ -12,7 +12,7 @@ expectation and succeeds with probability `S = ∏_j θ_j`. Attempts are indepen
 `∑_t (1 - S)^t A`.
 
 The paper writes `k` for the number of slots. In the statements below it is the variable `n`
-in the general formulas of Section 4.5 and `k` in those of Section 7.1.
+in the general formulas of Section 4.5 and `k` in those of Section 6.1.
 -/
 module
 
@@ -181,7 +181,7 @@ theorem segwit_nopins_lookups (N h : ℕ) (a : ℕ → ℝ)
   congr 1
   exact sum_congr rfl fun ℓ _ => by rw [one_mul, hprod ℓ]
 
-/-! ### Section 7.1: the composed construction
+/-! ### Section 6.1: the composed construction
 
 In this part `m` is the paper's `m_aux`, the number of auxiliary subsets of a slot. -/
 
@@ -204,7 +204,7 @@ theorem theta_pos_le_one (θ0 : ℝ) (m : ℕ) (h0 : 0 < θ0) (h1 : θ0 ≤ 1) (
   have hnn : 0 ≤ (1 - θ0) ^ m := pow_nonneg ha m
   constructor <;> linarith
 
-/-- **Section 7.1, signing work:**
+/-- **Section 6.1, signing work:**
 `E[T_sign] = (τ_h / θ₀) ∑_{j=0}^{k-1} θ^(-j)`, where `θ = 1 - (1 - θ₀)^m` and each slot
 searches up to `m` auxiliary subsets. -/
 theorem composed_signing_work (τ θ0 : ℝ) (m k : ℕ) (h0 : 0 < θ0) (h1 : θ0 ≤ 1) (hm : 0 < m) :
@@ -238,7 +238,7 @@ theorem pow_one_sub_le_exp (θ0 : ℝ) (m : ℕ) (h1 : θ0 ≤ 1) :
     pow_le_pow_left₀ (by linarith) (Real.one_sub_le_exp_neg θ0) m
   rwa [← Real.exp_nat_mul, mul_neg] at h
 
-/-- **Section 7.1:** the probability that some slot exhausts its choices at a fixed nonce,
+/-- **Section 6.1:** the probability that some slot exhausts its choices at a fixed nonce,
 `1 - θ^k` with `θ = 1 - (1 - θ₀)^m`, is at most `k (1 - θ₀)^m ≤ k e^(-m θ₀)`. -/
 theorem exhaustion_bound (θ0 : ℝ) (m k : ℕ) (h0 : 0 ≤ θ0) (h1 : θ0 ≤ 1) :
     1 - (1 - (1 - θ0) ^ m) ^ k ≤ k * (1 - θ0) ^ m
@@ -252,7 +252,7 @@ theorem exhaustion_bound (θ0 : ℝ) (m k : ℕ) (h0 : 0 ≤ θ0) (h1 : θ0 ≤ 
     linarith
   · exact mul_le_mul_of_nonneg_left (pow_one_sub_le_exp θ0 m h1) (Nat.cast_nonneg k)
 
-/-! ### Section 7.2.3 and Appendix E: PQSB-legacy trial counts -/
+/-! ### Section 6.2.3 and Appendix E: PQSB-legacy trial counts -/
 
 /-- "A visited subset slot uses `θ_i / p_i` trials on average" (Appendix E): with success
 probability `p` per subset and at most `m` subsets, the expected number of trials is
@@ -262,7 +262,7 @@ theorem visited_trials (p : ℝ) (m : ℕ) (hp : p ≠ 0) :
   have := subset_search_cost 1 p m hp
   simpa using this
 
-/-- **Section 7.2.3 / Appendix E:** the expected numbers of nonce and subset trials of
+/-- **Section 6.2.3 / Appendix E:** the expected numbers of nonce and subset trials of
 PQSB-legacy.
 
 One nonce attempt costs one nonce trial; it reaches slot `i ≥ 1` with probability
