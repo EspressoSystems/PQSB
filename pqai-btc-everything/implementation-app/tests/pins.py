@@ -154,15 +154,18 @@ def whole_lock():
          f'{tries:,} tries; {len(wit) - 1} witness items; the consensus library {"ran" if LIBRARY else "is not built"}')
     test('the spend leaves a forger (h - k)! arrangements', pins.arrangements(lock.n, lock.h, lock.k, entries, tags) == math.factorial(lock.h - lock.k))
     refused = []
-    for change in ('cutoff', 'pins'):
+    for change in ('cutoff', 'pins', 'signs'):
         try:
             if change == 'cutoff':                           # the same solution under a lower cutoff
                 low = pins.PinLock(lock.s, lock.key, lock.D, lock.k, cutoff=lock.left - 1); low.witness(tx, AMOUNT, sol)
-            else:                                            # the first pin has no entry below it
+            elif change == 'pins':                           # the first pin has no entry below it
                 last = [(lock.n - 1, sol[0][1])] + [(j, e) for j, e in sol[1:] if j != lock.n - 1]
                 lock.witness(tx, AMOUNT, last + sol[len(last):])
+        else:                                            # every pair with the other sign: its T is not of  the position's length
+            lock.witness(tx, AMOUNT, [(j, -e) for j, e in sol])
         except ValueError: refused.append(change)
-    test('the witness is not built for a solution over the cutoff, nor for one whose pins cannot be met', refused == ['cutoff', 'pins'])
+    test('the witness is not built for a solution over the cutoff, nor for one whose pins cannot be met, nor for one '
+              'whose pairs do not pass', refused == ['cutoff', 'pins', 'signs'])
     bad = new_tx(98_999); bad.locktime = tx.locktime; bad.inputs[0].sequence = tx.inputs[0].sequence
     test('refused: one satoshi less paid', both(lock.script, bad, wit, False))
     at = [i for i, x in enumerate(wit[:-1]) if len(x) == 32]             # the tags
