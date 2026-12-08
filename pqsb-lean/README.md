@@ -2,20 +2,23 @@
 
 Formal statements and machine-checked proofs for the counting and the algebra behind the
 constructions of *Practical Quantum Safe Bitcoin. Introspection Signatures: Hash-Based One-Time
-Signatures for Bitcoin Script* (`introspection-pqsb.tex`). Section, theorem, lemma and proposition
-numbers in this file and in the docstrings refer to that paper.
+Signatures for Bitcoin Script* (`introspection-pqsb.tex`), for the selection argument of the
+single-position-pin PQSB-segwit script, and for the soundness of the PQSB-legacy script (Lemma 2).
+Section, theorem, lemma and proposition numbers in this file and in the docstrings refer to that paper.
 
 This development does not prove the paper's Theorem 1, the security of one round of the
 introspection signature of Construction 1. The companion development `introspection-lean` proves
 Theorem 1, as `Introspection.theorem_five`.
 
 - Lean 4.36.0 with Mathlib v4.36.0.
-- 22 Lean files in `PQSB/` (plus `PQSB.lean`), 10,056 lines, 558 theorems, counted by the keyword `theorem`.
+- 28 Lean files in `PQSB/` (plus `PQSB.lean`), 21,323 lines, 1,013 theorems, counted by the keyword `theorem`.
 - No `sorry`, no `native_decide`, no added axioms. Every declaration depends on at most the three
   standard axioms `propext`, `Classical.choice` and `Quot.sound`. This was checked over every
   declaration of this project in the `PQSB` namespace with `Lean.collectAxioms`.
 - Each compiled module was replayed through the standalone kernel checker `leanchecker`, one
   module at a time.
+- The directory `ScriptConformance/` is a test harness. It is outside the `PQSB` library, outside
+  these counts and outside these checks. See "Test harness" below.
 
 ## Names and notation
 
@@ -115,6 +118,15 @@ about the earlier lock without pins, which the paper does not contain.
 | Section 7.3 ("Resources"), Section 8.2, Appendix D ("Resource counts", "Transaction size", "Stack soundness") | 201 operations (maximal `N = 113`), 2,686 script bytes, 44 witness items, 33 checks, 19 fixed depths in 107 bytes of pick code, witness numbers below 128, sizes of 1,222 and 1,223 vbytes (1,179 without the `OP_RETURN` output), fees of 2,811 and 2,813 satoshis, a symbolic run of all 19 fixed fetches with pool-isolation margins (`≥ P + t`, `≥ 113 + n`, `≤ 155`), and cleanup/`CLEANSTACK` arithmetic | `tag113_blocks`, `tag113_ops_table`, `tag113_max_commitments`, `tag113_bytes`, `tag113_witness_items`, `tag113_numbers_lt`, `tag113_witness_sizes`, `tag113_fees`, `tag113_symbolic_depths`, `tag113_rolls_shape`, `tag113_stack_soundness_arith` | `MultiPins113` |
 | Section 8.1 (earlier single-position-pin layout: `N = 79, h = 9, c = 4`) | Pool rule, `W = 45407401354224000 ≈ 2^55.33`, arrangements in multiples of 120, 88.093- and 80.093-bit forgery targets, nonce counts without `0.95`, 201 ops, 1,985 script bytes, 1,103 vbytes | `picks`, `card_picks_isSome`, `arrangementCount_eq`, `segwit_target_88`, `segwit_forgery_88`, `segwit_nonce_88`, `segwit_ops`, `segwit_bytes` | `Pins`, `PinsParams`, `PinsResources` |
 | Section 8.1 (earlier single-position-pin layout: `N = 110, h = 8, c = 4`) | 91.415-bit lock: `W = 12137418536760000 ≈ 2^53.43`, arrangements in multiples of 24, forgery target, nonce count, 201 ops, 45 witness items, 33 checks | `pinWays_segwit91`, `card_picks_segwit91`, `arrangementCount_segwit91`, `segwit_target_91`, `segwit_forgery_91`, `segwit_nonce_91`, `segwit91_resources` | `PinsLevel91` |
+| Section 8.1 (earlier single-position-pin layout): the script | A Bitcoin Script interpreter on raw byte strings with the consensus rules before Taproot, and the bytes of the single-position-pin PQSB-segwit witness script for every `N`, `h`, `p`. The script code after each `OP_CODESEPARATOR` is a suffix of the script | `evalSegwitV0`, `segwitPinScript`, `segwitPinScript_extract_sep` | `Script/Core`, `Script/SegwitBytecode` |
+| Section 8.1 (earlier single-position-pin layout): selection and opening checks | If the interpreter accepts the script on a witness, the witness has `1 + 5h + p` items and carries a selection: distinct entries at the positions that the pool rule accepts, openings and tags that hash to the selected commitments, a short signature of the fixed size at every position, the four ECDSA verifications of every position on the script codes that the separators select, and the ordinary signature. Nothing is assumed about collisions or preimages | `segwit_accept_witness_len`, `segwit_accept_extract`, `SegwitExtracted` | `Script/Segwit` |
+| Section 8.1 (earlier single-position-pin layout): link to counting bounds; Appendix B, last paragraph | With the binding of the commitments as a hypothesis on the execution, an accepted spend is an arrangement of the disclosure that satisfies the relaxed predicate at every position. So the accepted digest vectors lie in the event that `relaxed_alpha_pinned_prob` bounds | `segwit_accept_relaxed`, `segwit_accept_event_subset`, `segwit_accept_prob` | `Script/Segwit` |
+| Not in the paper: the hypotheses of the three rows above are consistent | Primitives on the toy curve over `ZMod 257` satisfy `CryptoSpec`. A lock with 5 commitments, 2 positions and 1 pin is accepted on an explicit witness, and that witness satisfies every hypothesis of `segwit_accept_extract` and `segwit_accept_relaxed` | `defaultToyCryptoSpec`, `toy_segwit_accept`, `toy_segwit_nonvacuous` | `Script/ToyOracle`, `Script/Segwit` |
+| Appendix C (PQSB-legacy implementation), C.1 and C.2: the script | The bytes of the PQSB-legacy locking script for every choice of the byte limits `D_i`, the numbers `t_j` of auxiliary entries, the size `K` of the auxiliary list and the sizes of the scalar lists; the layout of the initial stack; the script codes of the legacy signature hash, after `FindAndDelete` and the removal of separators | `legacyFourScript`, `LegacySetupOK`, `legSingleCode`, `legMultisigCode` | `Script/LegacyBytecode` |
+| **Lemma 2** (Implementation soundness), Appendix C.3 | If the interpreter accepts the script on an initial stack within the consensus limits, the extractor returns one of two outcomes. The first is a certificate of the ordinary relation: the stack has `21 + 3(t_1 + t_2 + t_3)` items, the scalar entries are distinct and each comes from the list of its slot or of an earlier one, the auxiliary entries are distinct, the scalar signatures and the auxiliary openings hash to the selected commitments, every selected dummy signature verifies, and the four ECDSA verifications of every slot hold on the script codes of the legacy signature hash. The second is an auxiliary commitment together with an item of the stack that is its SHA-1 preimage. The stack is arbitrary, so the unlocking script need not consist of pushes. Nothing is assumed about collisions, preimages or signing transcripts. The extractor is a function of the parameters and the stack; its running time is not analysed | `legacy_impl_sound`, `legacy_spend_sound`, `extractLegacy`, `LegacyOrdinary` | `Script/Legacy` |
+| Lemma 2 and Section 6.2.2 (Adversarial acceptance probability), "All selections are fixed" | The script enforces the premises of the two selection lemmas. If every scalar entry of the certificate of an accepted spend is a disclosed one, the certificate uses the disclosed entry of slot `i` in slot `i`. If every auxiliary entry of a slot is disclosed for that slot or an earlier one, the certificate selects the disclosed subsets | `legacy_scalar_selection_fixed`, `legacy_aux_selection_fixed` | `Script/Legacy` |
+| Lemma 2 and Section 6.2.2, the boxed bound | With the binding of the scalar commitments as a hypothesis on the execution, an accepted spend with an ordinary certificate satisfies the relaxed predicate in every slot. So the accepted digest vectors lie in the event that `legacy_search_bound` bounds, and the search term `(Q+1) ∏ (p_{D_i} + Δ_{D_i})` holds for accepted spends | `legacy_impl_sound_ordinary`, `legacy_accept_relaxed`, `legacy_accept_event_subset`, `legacy_accept_search_bound`, `legacy_accept_search_bound_of_binding` | `Script/Legacy` |
+| Not in the paper: the hypotheses of the three rows above are consistent | On the toy curve over `ZMod 257`, a PQSB-legacy lock with four slots, four auxiliary commitments and one auxiliary entry per slot is accepted on an explicit stack of 30 items and from an explicit unlocking script. That stack satisfies every hypothesis of `legacy_impl_sound` and `legacy_accept_relaxed`, the extractor returns an ordinary certificate, and the event of `legacy_accept_event_subset` is inhabited | `toy_legacy_accept`, `toy_legacy_spend`, `toy_legacy_nonvacuous`, `toy_legacy_bindingRun` | `Script/Legacy` |
 | Not in the paper: earlier lock without pins | Expected position lookups `Q_lookup`, and `Q_nonce = 1/θ`, for `N` commitments and `h` positions | `segwit_nopins_lookups` | `Work` |
 | Not in the paper: earlier lock without pins | `Q_nonce ≈ 2^37.886` and `Q_lookup ≈ 2^37.890` for 90 commitments and ten positions | `segwit_nopins_Q_nonce`, `segwit_nopins_Q_lookup` | `Params` |
 | Not in the paper: earlier lock without pins | Target 80.195 bits, with terms `2^-80.209` and `2^-86.875`; other lengths give 64.209, 72.209, 88.194, 96.193 and 104.189 bits | `segwit_nopins_target_80`, `segwit_nopins_terms_80`, `segwit_nopins_curve_targets` | `Params` |
@@ -181,6 +193,29 @@ paper's informal statement have to be compared by a reader.
 8. **Shared digests.** `relaxed_alpha_shared` takes `z_0 = z_{i+1}` and `z_1 = z_i` at position
    `i`, following `d_i = (z_i - z_{i-1}) / κ` in Appendix B. `relaxed_alpha_shared'` proves the
    same bound with the two roles exchanged.
+9. **The Script interpreter** (`Script/Core.lean`) is a Lean definition written to follow the
+   consensus rules of Bitcoin Core before Taproot, without the relay-only rules. The stack is a
+   list of byte strings with no roles attached. That the definition agrees with Bitcoin Core is
+   tested by the harness and is not proved. The transaction is not modelled: the interpreter
+   takes the signature hash as a function of the script code and the hash-type byte.
+10. **The primitives of the interpreter** are the computable functions of `CryptoOps`: three
+   hashes, the signature hash and ECDSA verification. The hypothesis `CryptoSpec` fixes the
+   output sizes of the hashes and says that an accepted verification implies `ECV` on a digest
+   `dig` of the script code. It says nothing about collisions or preimages.
+   `Script/ToyOracle.lean` proves `CryptoSpec` for primitives on the toy curve.
+11. **The binding of the commitments** is the hypothesis `SegwitOpeningBound` of
+   `segwit_accept_relaxed`, stated for one execution: the selected entries are in the
+   disclosure, and each opening shown is the authentic one of its entry, with hash-type byte
+   `1`. In the paper this holds outside the event of a new base signature, which Step 2 of the
+   proof of Theorem 2 bounds (Appendix F). `segwit_accept_extract` does not use it.
+12. **PQSB-legacy.** `legacy_impl_sound` is about `evalLegacyScript`, the interpreter of item 9
+   run on the locking script from an arbitrary initial stack, and `legacy_spend_sound` about
+   `evalLegacySpend`, which first runs the unlocking script. The primitives are those of item
+   10. The second outcome of Lemma 2, a SHA-1 preimage of an auxiliary commitment, is part of
+   the conclusion; `legacy_impl_sound_ordinary` excludes it by a hypothesis on the stack. The
+   binding of the scalar commitments is the hypothesis `LegacyOpeningBound` of
+   `legacy_accept_relaxed`, stated for one execution as in item 11. The digests of the script
+   codes are the values of `dig` named by `LegacyDigests`.
 
 ## Not formalized in this library
 
@@ -194,22 +229,27 @@ paper's informal statement have to be compared by a reader.
   `(Q+1) ∏ α_i` (Step 3).
 - **Proposition 1** (commit-and-reveal signatures, Section 4.2) is proved in `introspection-lean`
   for plain commitments, not here.
-- **Lemma 2** (Implementation soundness, Appendix C.3) and the stack-soundness argument for
-  PQSB-segwit (Appendix D, "Stack soundness"). Both need a formal semantics of the
-  Bitcoin Script interpreter (stack operations, `CHECKMULTISIG`, `CHECKSIG` pubkey parsing,
-  `CLEANSTACK`, signature hashing with `FindAndDelete` and `CODESEPARATOR`). Only the
-  depth/margin arithmetic and symbolic stack-layout invariants that those arguments rely on
-  are checked (`legacy_depths`, `legacy_boundary`, `ppt_symbolic_depths`,
-  `ppt_stack_soundness_arith`, and the resource counts of both constructions).
+- **Lemma 2** (Implementation soundness, Appendix C.3): the claim that the witness is extracted
+  "in time linear in the execution trace". The functional soundness of Lemma 2 is formalized in
+  `Script/Legacy.lean` as `legacy_impl_sound`: the extractor `extractLegacy` is a Lean function
+  of the parameters and the initial stack, and its result has the properties that the lemma
+  states. Its running time is not analysed. As for PQSB-segwit, the agreement of the interpreter
+  with Bitcoin Core is tested and not proved, the transaction is not modelled, and the binding
+  of the commitments is a hypothesis (item 12 of "Model and hypotheses").
 - **PQSB-segwit**: the Monte Carlo fractions `p_val ≈ 0.5118` and `f ≈ 0.6397` (`μ = 1`) /
   `0.8840` (`μ = 2`) for the 113-commitment lock (`0.4351`, `0.5722` and `0.8547` for the
-  earlier 105-commitment layout, and the earlier `0.95` factor for the 79-commitment layout); consensus Script interpreter execution of the pool rule; and hashes
-  and tags, which are not modelled, entries being indices.
-- **The 113-commitment lock** (`MultiPins113.lean`): the Monte Carlo fraction `p_tot`, the
-  Script interpreter, and a variable `OP_ROLL` argument outside the pool. The model rejects such
-  an argument. In the script, an argument below the pool brings a witness number to the top, and
-  its exclusion rests on the byte lengths of Script numbers (at most four) and digests (20), which
-  are not modelled here. The exclusion of an argument past the pool is likewise argued in the
+  earlier 105-commitment layout, and the earlier `0.95` factor for the 79-commitment layout).
+  The selection argument for the earlier single-position-pin layout (Section 8.1) is formalized
+  in `Script/Segwit.lean`. Three things around it are not: the binding of the commitments, which
+  is a hypothesis (item 11 of "Model and hypotheses"); the agreement of the interpreter with
+  Bitcoin Core, which is tested; and the transaction, so that the digests of the script codes
+  are values of an abstract function `dig`. In the files `Pins*.lean` entries are indices.
+- **The 113-commitment lock** (`MultiPins113.lean`, Appendix D): the Monte Carlo fraction
+  `p_tot`, consensus Script-interpreter soundness for its multi-position pin bytecode, and a
+  variable `OP_ROLL` argument outside the pool. The model rejects such an argument. In the
+  script, an argument below the pool brings a witness number to the top, and its exclusion rests
+  on the byte lengths of Script numbers (at most four) and digests (20), which are not modelled
+  in `MultiPins113.lean`. The exclusion of an argument past the pool is likewise argued in the
   paper's Appendix D and not formalized.
 - **Proposition 3**: its last sentence, that the factors of the slots multiply, and the case of
   equal subset sizes, which the paper leaves open.
@@ -247,3 +287,21 @@ paper's informal statement have to be compared by a reader.
 | `MultiPins.lean` | earlier 105-commitment multi-position pin (PPT) layout, no longer in the paper: pool rule, `μ = 1` witness, forgery targets (80/88/95/96 bits), resources, fees, and its fixed depths |
 | `MultiPins113.lean` | 113-commitment multi-position pin lock of Section 7 and Appendix D (the implementation's lock with tags, `docs/tags.md`): pool rule, arrangements as pairs, `μ = 1` witness, searches over arrangements and tags, cross-check with `p2wsh_tags.py`, forgery targets (64/72/80/88/95/96 bits), resources, sizes, fees, and the 19 fixed depths |
 | `Toy.lean` | a model of the hypotheses |
+| `Script/Core.lean` | Bitcoin Script interpreter on raw byte strings, strict DER, push and number encodings, `CryptoOps`, `CryptoSpec` |
+| `Script/SegwitBytecode.lean` | the bytes of the single-position-pin PQSB-segwit witness script, the script codes after the separators, the layout of the witness (Section 8.1) |
+| `Script/ToyOracle.lean` | computable primitives on the toy curve, with a proof of `CryptoSpec` |
+| `Script/Segwit.lean` | the selection and opening checks of the single-position-pin PQSB-segwit lock (Section 8.1), the link to the counting bounds, an accepted toy spend |
+| `Script/LegacyBytecode.lean` | the bytes of the PQSB-legacy locking script, the script codes of the legacy signature hash, the layout of the initial stack (Appendix C.1, C.2) |
+| `Script/Legacy.lean` | Lemma 2 (Appendix C.3): the extractor and its soundness, the link to the fixed selections and the search bound of Section 6.2.2, an accepted toy spend |
+
+## Test harness
+
+`ScriptConformance/` builds the executable `pqsb-script-check`. It runs the interpreter of
+`Script/Core.lean` with real primitives (SHA-1, SHA-256, RIPEMD-160, secp256k1, the transaction
+parser and the signature hash) and prints the scripts of `Script/SegwitBytecode.lean` and
+`Script/LegacyBytecode.lean`, so that tests can compare both with a Bitcoin consensus verifier
+and with the reference implementation.
+
+This code is not proved. It is not part of the `PQSB` library, no theorem depends on it, and the
+axiom and `leanchecker` checks above do not cover it. A reader who relies on the comparison with
+Bitcoin Core trusts this code and the tests that drive it.
