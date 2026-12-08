@@ -10,7 +10,12 @@ A forger that moves another opening to a pinned position needs the tag of that o
 one spend only, and every opening it has is needed at a gate.
 
 The pinned positions are the first k. Everything else is p2wsh.py: the same gates, digests, search and solver jobs.
-p2wsh.py's own layouts, with no pins, were the first SegWit PQSB and are no longer built."""
+p2wsh.py's own layouts, with no pins, were the first SegWit PQSB and are no longer built.
+
+Nothing here keeps spent state: to_json writes a lock's spent_by as None and from_json does not read the field, so
+this module will build a second spend from a lock that was already spent. One use is the caller's to keep, as the
+tools keep it in cli.py: _sign_once refuses a lock whose file carries a spent marker or whose spend output already
+exists, and writes the marker before the spend is published."""
 import functools
 import hashlib
 import math
