@@ -4,6 +4,7 @@ import struct
 
 from .script import sha256d
 
+MAX_MONEY = 21_000_000 * 100_000_000  # Bitcoin Core MoneyRange, in satoshis
 ALL = 0x01
 SEQ_NO_RELATIVE = 0x80000000          # bit 31 of the sequence number: no relative time lock
 
@@ -58,6 +59,16 @@ class Tx:
 
     def vsize(self):
         return -(-self.weight() // 4)
+
+    def check_output_values(self):
+        """Reject amounts a Bitcoin transaction cannot have; this does not check its inputs or chain state."""
+        total = 0
+        for value, _ in self.outputs:
+            if not 0 <= value <= MAX_MONEY:
+                raise ValueError('an output amount is outside Bitcoin’s money range')
+            total += value
+            if total > MAX_MONEY:
+                raise ValueError('the total output amount is outside Bitcoin’s money range')
 
     def outputs_bytes(self):
         return b''.join(struct.pack('<q', v) + varint(len(spk)) + spk for v, spk in self.outputs)
