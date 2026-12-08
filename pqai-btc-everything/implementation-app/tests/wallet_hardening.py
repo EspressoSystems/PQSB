@@ -1059,5 +1059,58 @@ class WalletTests(unittest.TestCase):
             app.IndexRedirect().redirect_request(req, None, 302, 'Found', {}, 'http://localhost/private')
 
 
+class HighFeeTests(unittest.TestCase):
+    """A lock is spent once, so a fee written into its spend can never be lowered: the signer refuses a fee that looks
+    like a slip of the keyboard unless --high-fee is given, and leaves the lock unspent."""
+    OUTPOINT = 'ab' * 32 + ':0'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.lock = str(Path(tmp.name) / 'LOCK.json')
+        with patch('sys.stdout', io.StringIO()):
+            cli.main(['p2wsh', 'new', self.lock, '--network', 'regtest', '--test-limits'])
+        from qsb2.tx import segwit_address
+        self.to = segwit_address('regtest', 0, bytes(20))
+
+    def spend(self, fee, *extra, amount=1_000_000):
+        with patch('sys.stdout', io.StringIO()):
+            cli.main(['p2wsh', 'spend', self.lock, '--outpoint', self.OUTPOINT, '--amount', str(amount), '--to', self.to,
+                      '--fee', str(fee), '--python', *extra])
+
+    def spent_by(self):
+        return json.loads(Path(self.lock).read_text()).get('spent_by')
+
+    def test_fee_slip(self):
+        self.assertFalse(cli.fee_slip(2_000, 2, 1_000_000))
+        self.assertFalse(cli.fee_slip(150_000, cli.HIGH_RATE, 1_000_000))
+        self.assertTrue(cli.fee_slip(160_000, cli.HIGH_RATE + 1, 1_000_000))
+        self.assertTrue(cli.fee_slip(500_001, 2, 1_000_000))                      # over half the coin, at any rate
+        self.assertIs(app.fee_slip, cli.fee_slip)                                 # the page asks about the same fees
+
+    def test_rate_over_the_limit_is_refused_before_signing(self):
+        with self.assertRaisesRegex(SystemExit, 'taken for a slip'):
+            self.spend(990_000)                                                  # 99% of the coin, about 930 sat/vB
+        self.assertIsNone(self.spent_by())
+        self.assertFalse(os.path.exists(cli._spend_path(self.lock)))
+        self.spend(3_000)                                                        # the fee meant: the lock is still spendable
+        self.assertTrue(self.spent_by())
+
+    def test_over_half_the_coin_is_refused_at_a_low_rate(self):
+        with self.assertRaisesRegex(SystemExit, 'taken for a slip'):
+            self.spend(30_000, amount=50_000)                                    # about 28 sat/vB, but 60% of the coin
+        self.assertIsNone(self.spent_by())
+
+    def test_high_fee_writes_it(self):
+        self.spend(990_000, '--high-fee')
+        self.assertTrue(self.spent_by())
+
+    def test_tools_pass_the_flag_only_for_an_agreed_slip(self):
+        self.assertEqual(app.high_fee_flag(2_000, 2, 1_000_000), [])
+        self.assertEqual(app.high_fee_flag(200_000, 190, 1_000_000), ['--high-fee'])
+        self.assertEqual(app.high_fee_flag(160_000, 149.5, 1_000_000), ['--high-fee'])   # its spend's own rate may cross 150
+        self.assertEqual(app.high_fee_flag(600_000, 2, 1_000_000), ['--high-fee'])
+
+
 if __name__ == '__main__':
     unittest.main()
