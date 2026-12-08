@@ -202,8 +202,9 @@ class PinLock(p2wsh.Lock):
         (0 or 1 byte) can be shorter, so a spend is at most 1 vB under this. 1,060 or 1,061 with 9 positions and a
         P2WPKH output; 12 more for a P2WSH or Taproot output."""
         items = [73]
+      olen = max(len(o) for o in self.openings)               # the openings are not all the same length
         for i in range(self.h):
-            items += ([len(self.tags[0])] if i < self.k else []) + [self.D[i], 33, len(self.openings[0]), 33, 1]
+            items += ([len(self.tags[0])] if i < self.k else []) + [self.D[i], 33, olen, 33, 1]
         items.append(len(self.script))
         size = lambda n: 1 if n < 253 else 3                               # a length's own bytes
         witness = 2 + size(len(items)) + sum(size(n) + n for n in items)   # the marker and flag, the count, the items
