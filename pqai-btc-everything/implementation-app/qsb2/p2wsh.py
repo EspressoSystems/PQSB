@@ -153,11 +153,15 @@ class Lock:
         return out
 
     def witness(self, tx, amount, sol):
+        """The witness of a spend. Refuses a solution that does not pass at a position."""
         dig = self.digests(tx, amount)
         idx = self.indexes([j for j, _ in sol])
         groups = []
         for i, (j, e) in enumerate(sol):
-            T, A, B = pr.items(dig[i + 1], dig[i], self.s[j], e)
+            got = pr.items(dig[i + 1], dig[i], self.s[j], e)
+            if got is None or len(got[0]) != self.D[i]:
+                raise ValueError(f'this solution does not pass at position {i}')
+            T, A, B = got
             groups.append([T, A, self.openings[j], B, encode_num(idx[i])])
         last = ecc.der(*ecc.sign(self.key, dig[-1]))
         return [last] + [x for g in reversed(groups) for x in g] + [self.script]
