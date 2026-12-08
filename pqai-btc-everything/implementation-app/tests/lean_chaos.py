@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Adversarial differential fuzzing & mutation-testing suite for PQSB Lean 4 Bitcoin Script.
 
-Attacks `PQSB/Script/Core.lean`, `PQSB/Script/SegwitBytecode.lean`, and
-`ScriptConformance/` (`pqsb-script-check`) against Bitcoin Core's `bitcoinconsensus`
-(`qsb_verify`, `VERIFY_ALL_PRE_TAPROOT`), covering:
+Attacks `PQSB/Script/Core.lean`, `PQSB/Script/SegwitBytecode.lean`,
+`PQSB/Script/LegacyBytecode.lean`, and `ScriptConformance/` (`pqsb-script-check`)
+against Bitcoin Core's `bitcoinconsensus` (`qsb_verify`, `VERIFY_ALL_PRE_TAPROOT`), covering:
   1. Pubkey encoding attacks (compressed, uncompressed, 0x06/0x07 hybrid valid & wrong parity,
      off-curve, x>=p / y>=p, infinity, 20B/32B hashes, 0x30 fake DER pubkeys, empty) across
      OP_CHECKSIG, OP_CHECKSIG OP_NOT, OP_CHECKSIGVERIFY, OP_CHECKMULTISIG[VERIFY] in SegWit & Legacy.
@@ -31,9 +31,14 @@ Attacks `PQSB/Script/Core.lean`, `PQSB/Script/SegwitBytecode.lean`, and
   9. Deterministic seeded randomized differential fuzzer (250+ generated VM & signature/multisig cases;
      excludes only unmodeled 0xb1/0xb2 CLTV/CSV unused by PQSB locks).
  10. Mutation-testing harness strictly inside `tempfile.TemporaryDirectory()` (zero workspace pollution):
-     copies `pqsb-lean/PQSB/Script/SegwitBytecode.lean`, applies 12 targeted single-point source
-     mutations, compiles and evaluates the mutated Lean definitions via `lake env lean --run`,
-     and verifies 12/12 kills on both emitter byte-equality conformance and live spend verification.
+     copies `pqsb-lean/PQSB/Script/SegwitBytecode.lean` and `pqsb-lean/PQSB/Script/LegacyBytecode.lean`,
+     applies 12 SegWit + 12 Legacy targeted single-point source mutations, compiles and evaluates
+     the verbatim mutated Lean definitions via `lake env lean --run`, and verifies 100% kills on both
+     emitter byte-equality conformance and live spend verification.
+ 11. Legacy PQSB mainnet/legacy-124-1 adversarial tampering & FindAndDelete collision attacks
+     (OP_DEPTH 57 guard, non-push-only 57-item scriptSig, clamped scalar OP_MIN boundaries,
+     unclamped auxiliary OP_ROLL targets including FLOOR=0x42 / scalar commitments / retained S,B /
+     witness smuggling / intra- & cross-slot reuse, hybrid pubkeys, and 9-byte J_e collisions).
 """
 import argparse
 import hashlib
@@ -50,7 +55,7 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_ROOT = os.path.dirname(os.path.dirname(APP_DIR))
 sys.path.insert(0, APP_DIR)
 
-from qsb2 import ecc, p2wsh_pins  # noqa: E402
+from qsb2 import ecc, legacy, legacy_four, p2wsh_pins  # noqa: E402
 from qsb2.script import (  # noqa: E402
     MAX_PUSH,
     MAX_SCRIPT,
@@ -82,7 +87,10 @@ from qsb2.script import (  # noqa: E402
     OP_SIZE,
     OP_SWAP,
     OP_TUCK,
+    decode_num,
     encode_num,
+    find_and_delete,
+    hash160,
     num,
     parse as parse_script,
     push,
@@ -179,6 +187,7 @@ DISABLED_OPCODES = [
 DEFAULT_QSB_VERIFY = os.path.join(APP_DIR, "verifier", "target", "release", "qsb_verify")
 DEFAULT_LEAN_BIN = os.path.join(REPO_ROOT, "pqsb-lean", ".lake", "build", "bin", "pqsb-script-check")
 SEGWIT_BYTECODE_LEAN = os.path.join(REPO_ROOT, "pqsb-lean", "PQSB", "Script", "SegwitBytecode.lean")
+LEGACY_BYTECODE_LEAN = os.path.join(REPO_ROOT, "pqsb-lean", "PQSB", "Script", "LegacyBytecode.lean")
 MAINNET_DIR = os.path.join(APP_DIR, "mainnet")
 
 _HEX_RE = re.compile(r"\A[0-9a-fA-F]+\Z")
@@ -404,6 +413,66 @@ def push_raw(data):
     if n <= MAX_PUSH:
         return push(data)
     return bytes([OP_PUSHDATA2]) + n.to_bytes(2, "little") + data
+
+
+def _bare_legacy_lock(D, t, pub, scoms, coms):
+    lock = object.__new__(legacy_four.Lock)
+    lock.D, lock.t = tuple(D), tuple(t)
+    lock.scoms = [list(v) for v in scoms]
+    lock.Ns = tuple(len(v) for v in scoms)
+    lock.coms = list(coms)
+    lock.K = len(coms)
+    lock.J = legacy.dummy_signatures(lock.K)
+    lock.pub = pub
+    lock.build()
+    return lock
+
+
+def _load_mainnet_legacy124():
+    with open(os.path.join(MAINNET_DIR, "legacy-124-1-funding.hex")) as f:
+        ftx = parse_tx(bytes.fromhex(f.read().strip()))
+    with open(os.path.join(MAINNET_DIR, "legacy-124-1-spend.hex")) as f:
+        shex = f.read().strip()
+    stx = parse_tx(bytes.fromhex(shex))
+    amt, spk = ftx.outputs[stx.inputs[0].vout]
+    D, t, K, Ns = legacy_four.LEVELS[124]
+    pushes = [
+        pv
+        for o, pv in ((o, push_value(o, it)) for o, it in parse_script(spk))
+        if pv is not None and 0x01 <= o <= 0x4B and len(pv) in (9, 20, 33)
+    ]
+    pub, rest = pushes[0], pushes[1:]
+    assert len(pub) == 33 and len(rest) == sum(Ns) + 2 * K
+    scoms = [None] * 4
+    at = 0
+    for i in (0, 3, 2, 1):
+        scoms[i] = list(reversed(rest[at : at + Ns[i]]))
+        at += Ns[i]
+    pairs = rest[at:]
+    dummies = list(reversed(pairs[0::2]))
+    coms = list(reversed(pairs[1::2]))
+    assert dummies == legacy.dummy_signatures(K)
+    lock = _bare_legacy_lock(D, t, pub, scoms, coms)
+    assert lock.script == spk
+    stack = [push_value(o, it) for o, it in parse_script(stx.inputs[0].script_sig)]
+    labels = lock.witness_labels()
+    assert len(stack) == len(labels) == 57
+    pos = {lbl: idx for idx, lbl in enumerate(labels)}
+    picks = [scoms[i].index(hashlib.sha1(stack[pos[("S", i)]]).digest()) for i in range(4)]
+    subs = []
+    for i in (1, 2, 3):
+        slot_ents = []
+        for k in range(t[i - 1]):
+            op_val = stack[pos[("open", i, k)]]
+            if i == 1:
+                c = hash160(hashlib.sha256(op_val).digest())
+            elif i == 2:
+                c = hash160(op_val)
+            else:
+                c = hashlib.new("ripemd160", op_val).digest()
+            slot_ents.append(coms.index(c) + 1)
+        subs.append(slot_ents)
+    return lock, spk, amt, shex, stack, pos, {"pick": picks, "subs": subs}
 
 
 # ---------------------------------------------------------------------------
@@ -1580,6 +1649,376 @@ def build_chaos_corpus(seed=20261207):
         tx_pwpkh.inputs[0].witness[0] = ecc.der(r_pwpkh, s_pwpkh, 0x01)
         add("10_opcode_boundaries", f"amt/p2sh_p2wpkh_{amt_label}", spk_p2sh_wpkh, amt_val, tx_pwpkh, expected=expect_sw_cs)
 
+    # Category 11: Legacy PQSB adversarial tampering on mainnet/legacy-124-1
+    lock124, spk124, amt124, shex124, stack124, pos124, sol124 = _load_mainnet_legacy124()
+
+    def make_tx124(items=None, raw_script_sig=None):
+        t = parse_tx(bytes.fromhex(shex124))
+        if raw_script_sig is not None:
+            t.inputs[0].script_sig = raw_script_sig
+        else:
+            t.inputs[0].script_sig = b"".join(push(x) for x in items)
+        return t
+
+    add("11_legacy124_tamper", "valid_baseline", spk124, amt124, make_tx124(stack124), expected=True)
+    add("11_legacy124_tamper", "depth_56_missing_bottom", spk124, amt124, make_tx124(stack124[1:]), expected=False)
+    add("11_legacy124_tamper", "depth_56_missing_top_cosig", spk124, amt124, make_tx124(stack124[:-1]), expected=False)
+    add("11_legacy124_tamper", "depth_58_extra_bottom", spk124, amt124, make_tx124([b""] + stack124), expected=False)
+    add("11_legacy124_tamper", "depth_58_extra_top", spk124, amt124, make_tx124(stack124 + [b"\x01"]), expected=False)
+
+    mi3_honest = decode_num(stack124[0])
+    ss_1add_57 = push(encode_num(mi3_honest - 1)) + bytes([OP_1ADD]) + b"".join(push(x) for x in stack124[1:])
+    add(
+        "11_legacy124_tamper",
+        "nonpushonly_57_items_1add_mi3_valid",
+        spk124,
+        amt124,
+        make_tx124(raw_script_sig=ss_1add_57),
+        expected=True,
+    )
+    ss_nop_57 = bytes([OP_NOP]) + b"".join(push(x) for x in stack124)
+    add(
+        "11_legacy124_tamper",
+        "nonpushonly_57_items_nop_valid",
+        spk124,
+        amt124,
+        make_tx124(raw_script_sig=ss_nop_57),
+        expected=True,
+    )
+    ss_dup_57_bad = b"".join(push(x) for x in stack124[:-1]) + bytes([OP_DUP])
+    add(
+        "11_legacy124_tamper",
+        "nonpushonly_57_items_dup_A0_as_cosig_fail",
+        spk124,
+        amt124,
+        make_tx124(raw_script_sig=ss_dup_57_bad),
+        expected=False,
+    )
+
+    for slot_i in range(4):
+        mi_pos = pos124[("mi", slot_i)]
+        honest_mi = decode_num(stack124[mi_pos])
+        ci = lock124.consts[("c", slot_i)]
+
+        st_neg = list(stack124)
+        st_neg[mi_pos] = b"\x81"  # -1 passes <c_i> OP_MIN and fails OP_ROLL
+        add("11_legacy124_tamper", f"scalar_mi{slot_i}_neg1", spk124, amt124, make_tx124(st_neg), expected=False)
+
+        st_zero = list(stack124)
+        st_zero[mi_pos] = b""  # 0 points to P_{0,0} (slot 0) or aux commitment C_1 (slots 1..3)
+        add("11_legacy124_tamper", f"scalar_mi{slot_i}_zero", spk124, amt124, make_tx124(st_zero), expected=False)
+
+        for lbl_off, cand_mi in [("eq_c", ci), ("c_plus_1", ci + 1), ("c_plus_100", ci + 100)]:
+            if cand_mi == honest_mi:
+                st_m1 = list(stack124)
+                st_m1[mi_pos] = encode_num(ci - 1)
+                add(
+                    "11_legacy124_tamper",
+                    f"scalar_mi{slot_i}_c_minus_1",
+                    spk124,
+                    amt124,
+                    make_tx124(st_m1),
+                    expected=False,
+                )
+                continue
+            st_c = list(stack124)
+            st_c[mi_pos] = encode_num(cand_mi)
+            # When honest_mi == c_i (as in slot 3 where mi_3 == c_3 == 522), <c_i> OP_MIN clamps >c_i back to honest_mi.
+            exp_clamp = min(cand_mi, ci) == honest_mi
+            add(
+                "11_legacy124_tamper",
+                f"scalar_mi{slot_i}_{lbl_off}",
+                spk124,
+                amt124,
+                make_tx124(st_c),
+                expected=exp_clamp,
+            )
+
+    raw_mi0 = stack124[pos124[("mi", 0)]]
+    assert len(raw_mi0) == 1
+    for blen, exp_nm in [(2, True), (3, True), (4, True), (5, False)]:
+        st_nm = list(stack124)
+        st_nm[pos124[("mi", 0)]] = raw_mi0 + b"\x00" * (blen - 1)
+        add("11_legacy124_tamper", f"scalar_mi0_nonminimal_{blen}b", spk124, amt124, make_tx124(st_nm), expected=exp_nm)
+
+    st_mi3_5b = list(stack124)
+    st_mi3_5b[pos124[("mi", 3)]] = stack124[pos124[("mi", 3)]] + b"\x00" * 3
+    assert len(st_mi3_5b[pos124[("mi", 3)]]) == 5
+    add("11_legacy124_tamper", "scalar_mi3_nonminimal_5b_fail", spk124, amt124, make_tx124(st_mi3_5b), expected=False)
+
+    for slot_i, floor_depth in [(1, 2 * lock124.K), (2, 2 * lock124.K - 4), (3, 2 * lock124.K - 8)]:
+        st_fl = list(stack124)
+        st_fl[pos124[("mi", slot_i)]] = encode_num(floor_depth)
+        add(
+            "11_legacy124_tamper",
+            f"scalar_mi{slot_i}_target_floor_0x42",
+            spk124,
+            amt124,
+            make_tx124(st_fl),
+            expected=False,
+        )
+    for tgt_lbl, tgt_d in [("aux_J1_depth1", 1), ("aux_C2_depth2", 2)]:
+        st_aux = list(stack124)
+        st_aux[pos124[("mi", 1)]] = encode_num(tgt_d)
+        add("11_legacy124_tamper", f"scalar_mi1_target_{tgt_lbl}", spk124, amt124, make_tx124(st_aux), expected=False)
+
+    for slot_i in (1, 2, 3):
+        st_aneg = list(stack124)
+        st_aneg[pos124[("idx", slot_i, 0)]] = b"\x81"
+        add("11_legacy124_tamper", f"aux_idx_{slot_i}_0_neg1", spk124, amt124, make_tx124(st_aneg), expected=False)
+
+    # Slot 1 k=0 stack depths: 0=idx_{1,0}, 1=Sc_1, 2=OP_0, 3..414=aux, 415=FLOOR, 416..563=P, 564..565=B_0/S_0
+    for aux_lbl, aux_depth in [
+        ("zero_self", 0),
+        ("copy_Sc1", 1),
+        ("msig_dummy_op0", 2),
+        ("dummy_sig_J102", 206),
+        ("floor_0x42", 415),
+        ("scalar_P1_0", 416),
+        ("scalar_P2_0", 452),
+        ("scalar_P0_0", 535),
+        ("retained_B0", 564),
+        ("retained_S0", 565),
+        ("witness_open1_0", 572),
+        ("witness_B1", 577),
+        ("witness_bottom_mi3", 614),
+        ("oob_eq_stack_615", 615),
+    ]:
+        st_at = list(stack124)
+        st_at[pos124[("idx", 1, 0)]] = encode_num(aux_depth)
+        add("11_legacy124_tamper", f"aux_idx_1_0_{aux_lbl}", spk124, amt124, make_tx124(st_at), expected=False)
+
+    for ret_lbl, ret_d in [("retained_B1", 563), ("retained_S1", 564)]:
+        st_r2 = list(stack124)
+        st_r2[pos124[("idx", 2, 0)]] = encode_num(ret_d)
+        add("11_legacy124_tamper", f"aux_idx_2_0_{ret_lbl}", spk124, amt124, make_tx124(st_r2), expected=False)
+
+    # Smuggle C_{102} and 9B DER J_1 into witness slots S_3/mi_3 so idx_{1,0}=613 passes opening hash & rolls J_1
+    st_smuggle = list(stack124)
+    e1_0 = sol124["subs"][0][0]
+    st_smuggle[pos124[("S", 3)]] = lock124.coms[e1_0 - 1]
+    st_smuggle[pos124[("mi", 3)]] = lock124.J[0]
+    st_smuggle[pos124[("idx", 1, 0)]] = encode_num(613)
+    add("11_legacy124_tamper", "aux_idx_1_0_witness_smuggle_C_and_J", spk124, amt124, make_tx124(st_smuggle), expected=False)
+
+    st_dup_intra = list(stack124)
+    st_dup_intra[pos124[("idx", 1, 1)]] = encode_num(decode_num(stack124[pos124[("idx", 1, 0)]]) + 1)
+    st_dup_intra[pos124[("open", 1, 1)]] = stack124[pos124[("open", 1, 0)]]
+    add("11_legacy124_tamper", "aux_reuse_within_slot1", spk124, amt124, make_tx124(st_dup_intra), expected=False)
+
+    open_1_0 = stack124[pos124[("open", 1, 0)]]
+    open_2_0 = stack124[pos124[("open", 2, 0)]]
+    e2_0 = sol124["subs"][1][0]
+    for reuse_lbl, dst_slot, ent_id, fwd_open in [
+        ("slot2_reuses_slot1_fwd_sha256", 2, e1_0, hashlib.sha256(open_1_0).digest()),
+        ("slot3_reuses_slot1_fwd_sha256d", 3, e1_0, hashlib.sha256(hashlib.sha256(open_1_0).digest()).digest()),
+        ("slot3_reuses_slot2_fwd_sha256", 3, e2_0, hashlib.sha256(open_2_0).digest()),
+        ("slot2_reuses_slot1_unhashed", 2, e1_0, open_1_0),
+    ]:
+        st_xr = list(stack124)
+        st_xr[pos124[("idx", dst_slot, 0)]] = encode_num(lock124.entry_depth(sol124, dst_slot, ent_id))
+        st_xr[pos124[("open", dst_slot, 0)]] = fwd_open
+        add("11_legacy124_tamper", f"aux_{reuse_lbl}", spk124, amt124, make_tx124(st_xr), expected=False)
+
+    raw_idx10 = stack124[pos124[("idx", 1, 0)]]
+    assert len(raw_idx10) == 2
+    for blen, exp_anm in [(3, True), (4, True), (5, False)]:
+        st_anm = list(stack124)
+        st_anm[pos124[("idx", 1, 0)]] = raw_idx10 + b"\x00" * (blen - 2)
+        add("11_legacy124_tamper", f"aux_idx_1_0_nonminimal_{blen}b", spk124, amt124, make_tx124(st_anm), expected=exp_anm)
+
+    for slot_i in (1, 2, 3):
+        st_op = list(stack124)
+        wi = pos124[("open", slot_i, 0)]
+        ba = bytearray(st_op[wi])
+        ba[len(ba) // 2] ^= 0x01
+        st_op[wi] = bytes(ba)
+        add("11_legacy124_tamper", f"bitflip_open_{slot_i}_0", spk124, amt124, make_tx124(st_op), expected=False)
+
+    for sub_lbl, sub_val in [("20b_hash", b"\x42" * 20), ("0x30_der_key", stack124[pos124[("cosig",)]])]:
+        for target_lbl, key_tup in [
+            ("pub_1_0", ("pub", 1, 0)),
+            ("pub_3_3", ("pub", 3, 3)),
+            ("A_0", ("A", 0)),
+            ("B_0", ("B", 0)),
+            ("A_1", ("A", 1)),
+            ("B_2", ("B", 2)),
+        ]:
+            st_tc = list(stack124)
+            st_tc[pos124[key_tup]] = sub_val
+            add(
+                "11_legacy124_tamper",
+                f"type_confuse_{target_lbl}_{sub_lbl}",
+                spk124,
+                amt124,
+                make_tx124(st_tc),
+                expected=False,
+            )
+
+    def _to_hybrid(comp_pk, valid_parity=True):
+        pt = ecc.decompress(comp_pk)
+        assert pt is not None
+        odd = bool(pt[1] & 1)
+        pfx = (0x07 if odd else 0x06) if valid_parity else (0x06 if odd else 0x07)
+        return bytes([pfx]) + pt[0].to_bytes(32, "big") + pt[1].to_bytes(32, "big")
+
+    for target_lbl, key_tup in [
+        ("pub_1_0", ("pub", 1, 0)),
+        ("pub_2_3", ("pub", 2, 3)),
+        ("A_0", ("A", 0)),
+        ("B_0", ("B", 0)),
+        ("A_2", ("A", 2)),
+        ("B_3", ("B", 3)),
+    ]:
+        for parity_lbl, is_ok in [("valid_parity", True), ("wrong_parity", False)]:
+            st_hy = list(stack124)
+            st_hy[pos124[key_tup]] = _to_hybrid(st_hy[pos124[key_tup]], valid_parity=is_ok)
+            add(
+                "11_legacy124_tamper",
+                f"hybrid_{target_lbl}_{parity_lbl}",
+                spk124,
+                amt124,
+                make_tx124(st_hy),
+                expected=is_ok,
+            )
+
+    st_all20_hyb = list(stack124)
+    for lbl, wi in pos124.items():
+        if lbl[0] in ("A", "B", "pub"):
+            st_all20_hyb[wi] = _to_hybrid(st_all20_hyb[wi], valid_parity=True)
+    add("11_legacy124_tamper", "hybrid_all_20_witness_pubkeys_valid", spk124, amt124, make_tx124(st_all20_hyb), expected=True)
+
+    for slot_i in range(4):
+        st_sf = list(stack124)
+        wi_s = pos124[("S", slot_i)]
+        ba_s = bytearray(st_sf[wi_s])
+        ba_s[-3] ^= 0x01
+        st_sf[wi_s] = bytes(ba_s)
+        add("11_legacy124_tamper", f"bitflip_S{slot_i}", spk124, amt124, make_tx124(st_sf), expected=False)
+
+        st_tf = list(stack124)
+        wi_t = pos124[("T", slot_i)]
+        ba_t = bytearray(st_tf[wi_t])
+        ba_t[-3] ^= 0x01
+        st_tf[wi_t] = bytes(ba_t)
+        add("11_legacy124_tamper", f"bitflip_T{slot_i}", spk124, amt124, make_tx124(st_tf), expected=False)
+
+    st_s0_nonstrict = list(stack124)
+    st_s0_nonstrict[pos124[("S", 0)]] = non_strict_probe
+    add("11_legacy124_tamper", "nonstrict_der_S0_aborts", spk124, amt124, make_tx124(st_s0_nonstrict), expected=False)
+
+    for slot_i in (0, 1):
+        wi_t = pos124[("T", slot_i)]
+        st_short = list(stack124)
+        st_short[wi_t] = st_short[wi_t][:-1]  # D_i - 1 = 55B
+        add("11_legacy124_tamper", f"len_T{slot_i}_D_minus_1", spk124, amt124, make_tx124(st_short), expected=False)
+
+        st_long = list(stack124)
+        st_long[wi_t] = st_long[wi_t] + b"\x01"  # D_i + 1 = 57B
+        add("11_legacy124_tamper", f"len_T{slot_i}_D_plus_1", spk124, amt124, make_tx124(st_long), expected=False)
+
+    st_cosig_empty = list(stack124)
+    st_cosig_empty[pos124[("cosig",)]] = b""
+    add("11_legacy124_tamper", "cosig_empty_fail", spk124, amt124, make_tx124(st_cosig_empty), expected=False)
+
+    st_cosig_flip = list(stack124)
+    ba_cs = bytearray(st_cosig_flip[pos124[("cosig",)]])
+    ba_cs[len(ba_cs) // 2] ^= 0x01
+    st_cosig_flip[pos124[("cosig",)]] = bytes(ba_cs)
+    add("11_legacy124_tamper", "cosig_bitflip_fail", spk124, amt124, make_tx124(st_cosig_flip), expected=False)
+
+    rc, sc, htc = ecc.parse_der(stack124[pos124[("cosig",)]])
+    st_cosig_highs = list(stack124)
+    st_cosig_highs[pos124[("cosig",)]] = ecc.der(rc, ecc.N - sc, htc)
+    add("11_legacy124_tamper", "cosig_high_s_consensus_valid", spk124, amt124, make_tx124(st_cosig_highs), expected=True)
+
+    # Legacy FindAndDelete collision attacks: S_0 / T_0 matching embedded 9-byte J_e pushes in scriptPubKey
+    tx124_ref = make_tx124(stack124)
+    j0_124 = lock124.J[0]
+    assert push(j0_124) in spk124
+    z_scr124_del_j0 = full_legacy_digest(tx124_ref, 0, strip_separators(find_and_delete(spk124, j0_124)), 0x01)
+    forged_key_j0 = legacy._dummy_key(j0_124, z_scr124_del_j0)
+
+    st_fd_s0 = list(stack124)
+    st_fd_s0[pos124[("S", 0)]] = j0_124
+    st_fd_s0[pos124[("A", 0)]] = forged_key_j0
+    add("11_legacy124_tamper", "findanddelete_S0_eq_J0_forged_A0", spk124, amt124, make_tx124(st_fd_s0), expected=False)
+
+    st_fd_t0 = list(stack124)
+    st_fd_t0[pos124[("T", 0)]] = j0_124
+    st_fd_t0[pos124[("B", 0)]] = forged_key_j0
+    add("11_legacy124_tamper", "findanddelete_T0_eq_J0_forged_B0", spk124, amt124, make_tx124(st_fd_t0), expected=False)
+
+    # Synthetic 4-slot legacyFourScript with D_0 = 9 so |T_0| == |J_0| == 9 passes OP_SIZE 9 OP_EQUALVERIFY
+    syn_scoms = [[hashlib.sha256(f"syn-s-{i}".encode()).digest()[:20]] for i in range(4)]
+    syn_coms = [hashlib.sha256(f"syn-c-{e}".encode()).digest()[:20] for e in range(4)]
+    syn_lock = _bare_legacy_lock((9, 56, 56, 56), (1, 1, 1), pub_comp_even, syn_scoms, syn_coms)
+    syn_labels = syn_lock.witness_labels()
+    syn_pos = {lbl: idx for idx, lbl in enumerate(syn_labels)}
+    _, amt_syn, tx_syn = make_legacy_spend(syn_lock.script, b"")
+    z_syn_cosig = full_legacy_digest(tx_syn, 0, strip_separators(syn_lock.script), 0x01)
+    z_syn_del_j1 = full_legacy_digest(tx_syn, 0, strip_separators(find_and_delete(syn_lock.script, syn_lock.J[1])), 0x01)
+    z_syn_del_j0 = full_legacy_digest(tx_syn, 0, strip_separators(find_and_delete(syn_lock.script, syn_lock.J[0])), 0x01)
+    syn_items = [b""] * len(syn_labels)
+    syn_items[syn_pos[("cosig",)]] = ecc.der(*ecc.sign(sk_even, z_syn_cosig), 0x01)
+    syn_items[syn_pos[("S", 0)]] = syn_lock.J[1]
+    syn_items[syn_pos[("A", 0)]] = legacy._dummy_key(syn_lock.J[1], z_syn_del_j1)
+    syn_items[syn_pos[("T", 0)]] = syn_lock.J[0]
+    syn_items[syn_pos[("B", 0)]] = legacy._dummy_key(syn_lock.J[0], z_syn_del_j0)
+    tx_syn.inputs[0].script_sig = b"".join(push(x) for x in syn_items)
+    add(
+        "11_legacy124_tamper",
+        "findanddelete_synth_leg4_D0_9_S0_J1_T0_J0",
+        syn_lock.script,
+        amt_syn,
+        tx_syn,
+        expected=False,
+    )
+
+    # Consensus-observable synthetic Legacy FindAndDelete collision pair: S_0 == J_0 & T_0 == J_1 match embedded 9B J_e pushes
+    c0_20 = hashlib.sha256(b"fd-c0").digest()[:20]
+    c1_20 = hashlib.sha256(b"fd-c1").digest()[:20]
+    v_fd_slice = (
+        push(syn_lock.J[0])
+        + push(c0_20)
+        + bytes([OP_2DROP])
+        + push(syn_lock.J[1])
+        + push(c1_20)
+        + bytes([OP_2DROP, OP_SIZE])
+        + num(9)
+        + bytes([OP_EQUALVERIFY, OP_SWAP, OP_CHECKSIGVERIFY, OP_1])
+    )
+    scr_fd_coll = bytes([OP_DEPTH]) + num(4) + bytes([OP_EQUALVERIFY, OP_CHECKSIGVERIFY, OP_CODESEPARATOR]) + v_fd_slice
+    _, amt_fdc, tx_fdc_ok = make_legacy_spend(scr_fd_coll, b"")
+    a0_del = legacy._dummy_key(
+        syn_lock.J[0], full_legacy_digest(tx_fdc_ok, 0, strip_separators(find_and_delete(scr_fd_coll, syn_lock.J[0])), 0x01)
+    )
+    b0_del = legacy._dummy_key(
+        syn_lock.J[1], full_legacy_digest(tx_fdc_ok, 0, strip_separators(find_and_delete(v_fd_slice, syn_lock.J[1])), 0x01)
+    )
+    tx_fdc_ok.inputs[0].script_sig = push(b0_del) + push(syn_lock.J[1]) + push(syn_lock.J[0]) + push(a0_del)
+    add(
+        "11_legacy124_tamper",
+        "findanddelete_synth_S0_T0_embedded_J_deleted_pass",
+        scr_fd_coll,
+        amt_fdc,
+        tx_fdc_ok,
+        expected=True,
+    )
+
+    _, amt_fdc2, tx_fdc_bad = make_legacy_spend(scr_fd_coll, b"")
+    a0_nodel = legacy._dummy_key(syn_lock.J[0], full_legacy_digest(tx_fdc_bad, 0, strip_separators(scr_fd_coll), 0x01))
+    b0_nodel = legacy._dummy_key(syn_lock.J[1], full_legacy_digest(tx_fdc_bad, 0, strip_separators(v_fd_slice), 0x01))
+    tx_fdc_bad.inputs[0].script_sig = push(b0_nodel) + push(syn_lock.J[1]) + push(syn_lock.J[0]) + push(a0_nodel)
+    add(
+        "11_legacy124_tamper",
+        "findanddelete_synth_S0_T0_embedded_J_undeleted_fail",
+        scr_fd_coll,
+        amt_fdc2,
+        tx_fdc_bad,
+        expected=False,
+    )
+
     return records, cat_counts, pinned
 
 
@@ -1838,6 +2277,292 @@ def run_mutation_suite(qsb_verify, lean_bin, lake_bin):
     return kill_table
 
 
+def _extract_legacy_emitter_defs(lean_src):
+    """Extract the verbatim emitter definitions from LegacyBytecode.lean (no translation, no eval)."""
+    start_marker = "namespace PQSB.Script"
+    end_marker = "theorem legacyFourScript_extract_zero"
+    s_idx = lean_src.find(start_marker)
+    e_idx = lean_src.find(end_marker)
+    if s_idx < 0 or e_idx < 0 or e_idx <= s_idx:
+        raise RuntimeError("LegacyBytecode.lean markers not found")
+    return lean_src[s_idx + len(start_marker) : e_idx]
+
+
+def _format_legacy_emit_line(lock):
+    return " ".join(
+        [
+            ",".join(str(x) for x in lock.D),
+            ",".join(str(x) for x in lock.t),
+            str(lock.K),
+            ",".join(str(x) for x in lock.Ns),
+            lock.pub.hex(),
+            ",".join(c.hex() for v in lock.scoms for c in v),
+            ",".join(c.hex() for c in lock.coms),
+            ",".join(j.hex() for j in lock.J),
+        ]
+    )
+
+
+def _eval_legacy_mutants_with_lean(lake_bin, tmpdir, named_sources, lock):
+    """Compile and evaluate verbatim mutated LegacyBytecode.lean sources via `lake env lean --run` in tmpdir."""
+    params_path = os.path.join(tmpdir, "legacy_params.txt")
+    with open(params_path, "w") as f:
+        f.write(_format_legacy_emit_line(lock) + "\n")
+
+    lines = [
+        "import PQSB.Script.SegwitBytecode",
+        "import ScriptConformance.Hex",
+        "open PQSB.Script",
+        "open ScriptConformance.Hex",
+        "",
+    ]
+    for label, src in named_sources:
+        body = _extract_legacy_emitter_defs(src)
+        lines.append(f"namespace Mut_{label}")
+        lines.append(body)
+        lines.append(f"end Mut_{label}")
+        lines.append("")
+
+    lines.extend(
+        [
+            "private def parseNatArr (s : String) : IO (Array Nat) := do",
+            "  let mut out : Array Nat := #[]",
+            '  for x in s.splitOn "," do',
+            "    match x.toNat? with",
+            "    | some n => out := out.push n",
+            '    | none => throw (IO.userError "bad nat")',
+            "  return out",
+            "",
+            "private def parseHexArr (s : String) : IO (Array ByteArray) := do",
+            "  let mut out : Array ByteArray := #[]",
+            '  for x in s.splitOn "," do',
+            "    match fromHex x with",
+            "    | some b => out := out.push b",
+            '    | none => throw (IO.userError "bad hex")',
+            "  return out",
+            "",
+            "def main (args : List String) : IO Unit := do",
+            '  let some pfile := args.head? | throw (IO.userError "missing params file")',
+            "  let raw ← IO.FS.readFile pfile",
+            '  let parts := (raw.trimAscii.toString.splitOn " ").filter (fun s => !s.isEmpty)',
+            '  if parts.length != 8 then throw (IO.userError "expected 8 fields")',
+            "  let ds ← parseNatArr parts[0]!",
+            "  let ts ← parseNatArr parts[1]!",
+            '  let some k := parts[2]!.toNat? | throw (IO.userError "bad K")',
+            "  let ns ← parseNatArr parts[3]!",
+            '  let some pub := fromHex parts[4]! | throw (IO.userError "bad pub")',
+            "  let scalars ← parseHexArr parts[5]!",
+            "  let auxs ← parseHexArr parts[6]!",
+            "  let dummies ← parseHexArr parts[7]!",
+            "  let nsF : Fin 4 → Nat := fun i => ns[i.val]!",
+            "  let offset (i : Fin 4) : Nat := ((List.finRange 4).filter (· < i)).foldl (fun a m => a + nsF m) 0",
+        ]
+    )
+    for label, _ in named_sources:
+        lines.extend(
+            [
+                f"  let p_{label} : Mut_{label}.LegacyParams := {{",
+                "    D := fun i => ds[i.val]!",
+                "    t := fun j => ts[j.val]!",
+                "    K := k",
+                "    Ns := nsF",
+                "    scalarCom := fun i j => scalars[offset i + j.val]!",
+                "    auxCom := fun e => auxs[e.val]!",
+                "    dummySig := fun e => dummies[e.val]!",
+                "    pub := pub }",
+                f'  IO.println s!"{label} {{toHex (Mut_{label}.legacyFourScript p_{label})}}"',
+            ]
+        )
+
+    driver_path = os.path.join(tmpdir, "EvalLegacyMutants.lean")
+    with open(driver_path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+    proc = subprocess.run(
+        [lake_bin, "env", "lean", "--run", driver_path, params_path],
+        cwd=os.path.join(REPO_ROOT, "pqsb-lean"),
+        capture_output=True,
+        text=True,
+        timeout=180,
+        shell=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"lake env lean --run (Legacy) failed ({proc.returncode}):\n"
+            f"stdout={proc.stdout[:500]!r}\nstderr={proc.stderr[:500]!r}"
+        )
+    out_map = {}
+    valid_labels = {lbl for lbl, _ in named_sources}
+    for line in proc.stdout.splitlines():
+        parts = line.strip().split()
+        if len(parts) == 2 and parts[0] in valid_labels:
+            out_map[parts[0]] = bytes.fromhex(parts[1])
+    if len(out_map) != len(named_sources):
+        raise RuntimeError(
+            f"Lean legacy mutant runner output count mismatch: got {len(out_map)}, expected {len(named_sources)}"
+        )
+    return out_map
+
+
+def run_legacy_mutation_suite(qsb_verify, lean_bin, lake_bin):
+    """Seed 12 single-point mutations into copies of LegacyBytecode.lean inside tempfile.TemporaryDirectory()."""
+    with open(LEGACY_BYTECODE_LEAN) as f:
+        orig_lean_src = f.read()
+
+    lock124, orig_spk124, amt124, shex124, stack124, pos124, _ = _load_mainnet_legacy124()
+
+    emit_proc = subprocess.run(
+        [lean_bin, "--emit-legacy"],
+        input=_format_legacy_emit_line(lock124) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        shell=False,
+    )
+    if emit_proc.returncode != 0:
+        raise RuntimeError(f"pqsb-script-check --emit-legacy failed: {emit_proc.stderr}")
+    canonical_lean_bytes = bytes.fromhex(emit_proc.stdout.strip())
+    assert canonical_lean_bytes == orig_spk124 == lock124.script
+
+    tx_empty_cosig = parse_tx(bytes.fromhex(shex124))
+    st_empty = list(stack124)
+    st_empty[pos124[("cosig",)]] = b""
+    tx_empty_cosig.inputs[0].script_sig = b"".join(push(x) for x in st_empty)
+    shex124_empty_cosig = tx_empty_cosig.serialize().hex()
+
+    tx_bad_cosig = parse_tx(bytes.fromhex(shex124))
+    st_bad = list(stack124)
+    ba_cs = bytearray(st_bad[pos124[("cosig",)]])
+    ba_cs[len(ba_cs) // 2] ^= 0x01
+    st_bad[pos124[("cosig",)]] = bytes(ba_cs)
+    tx_bad_cosig.inputs[0].script_sig = b"".join(push(x) for x in st_bad)
+    shex124_bad_cosig = tx_bad_cosig.serialize().hex()
+
+    mutations = [
+        (
+            "L01_shift_expected_stack_len_plus1",
+            "def expectedStackLen : ℕ := 21 + 3 * (params.t 0 + params.t 1 + params.t 2)",
+            "def expectedStackLen : ℕ := 22 + 3 * (params.t 0 + params.t 1 + params.t 2)",
+        ),
+        (
+            "L02_drop_op_depth_equalverify",
+            "ByteArray.mk #[OP_DEPTH] ++ encodeSmallInt params.expectedStackLen ++\n"
+            "  ByteArray.mk #[OP_EQUALVERIFY]",
+            "ByteArray.mk #[OP_DEPTH] ++ encodeSmallInt params.expectedStackLen ++\n"
+            "  ByteArray.mk #[OP_2DROP]",
+        ),
+        (
+            "L03_alter_floor_byte_0x43",
+            "def legFloor : ByteArray := ByteArray.mk #[0x42]",
+            "def legFloor : ByteArray := ByteArray.mk #[0x43]",
+        ),
+        (
+            "L04_omit_floor_push",
+            "encodePush legFloor ++ legPushAux params",
+            "legPushAux params",
+        ),
+        (
+            "L05_remove_scalar_op_min_clamp",
+            "encodeSmallInt c ++\n  ByteArray.mk #[OP_MIN, OP_ROLL]",
+            "ByteArray.mk #[OP_ROLL]",
+        ),
+        (
+            "L06_loosen_scalar_bound_plus1",
+            "def scalarBound (m : ℕ) : ℕ := (2 * params.K - params.auxUsed m) + params.scalUpTo m - m",
+            "def scalarBound (m : ℕ) : ℕ := (2 * params.K - params.auxUsed m) + params.scalUpTo m - m + 1",
+        ),
+        (
+            "L07_drop_ordinary_cosig_check",
+            "encodePush params.pub ++ ByteArray.mk #[OP_CHECKSIGVERIFY]",
+            "ByteArray.mk #[OP_DROP]",
+        ),
+        (
+            "L08_break_open_ops_slot1_to_hash160",
+            "| 0 => ByteArray.mk #[OP_SHA256, OP_HASH160]",
+            "| 0 => ByteArray.mk #[OP_HASH160]",
+        ),
+        (
+            "L09_break_open_ops_slot3_to_hash160",
+            "| 2 => ByteArray.mk #[OP_RIPEMD160]",
+            "| 2 => ByteArray.mk #[OP_HASH160]",
+        ),
+        (
+            "L10_drop_slot0_op_codeseparator",
+            "legHead params ++ legSlot0Before (params.D 0) ++ ByteArray.mk #[OP_CODESEPARATOR]",
+            "legHead params ++ legSlot0Before (params.D 0)",
+        ),
+        (
+            "L11_drop_late_op_codeseparator",
+            "ByteArray.mk #[OP_CODESEPARATOR] ++ legLateBody params j",
+            "legLateBody params j",
+        ),
+        (
+            "L12_drop_short_sig_op_size_limit",
+            "ByteArray.mk #[OP_PICK, OP_SIZE] ++\n  encodeSmallInt (params.D j.succ) ++ ByteArray.mk #[OP_EQUALVERIFY]",
+            "ByteArray.mk #[OP_PICK]",
+        ),
+    ]
+
+    kill_table = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path_check = tmpdir
+        named_sources = [("control", orig_lean_src)]
+        for mut_id, target, replacement in mutations:
+            count = orig_lean_src.count(target)
+            if count != 1:
+                raise RuntimeError(f"legacy mutation {mut_id} target matched {count} times (expected 1): {target!r}")
+            mut_src = orig_lean_src.replace(target, replacement, 1)
+            mut_lean_file = os.path.join(tmpdir, f"{mut_id}_LegacyBytecode.lean")
+            with open(mut_lean_file, "w") as f:
+                f.write(mut_src)
+            named_sources.append((mut_id, mut_src))
+
+        emitted = _eval_legacy_mutants_with_lean(lake_bin, tmpdir, named_sources, lock124)
+        if emitted["control"] != canonical_lean_bytes:
+            raise AssertionError("unmutated Lean LegacyBytecode.lean diverged from pqsb-script-check --emit-legacy")
+
+        ctrl_batch = [
+            ("control/valid_spend", emitted["control"].hex(), amt124, shex124, 0),
+            ("control/empty_cosig", emitted["control"].hex(), amt124, shex124_empty_cosig, 0),
+            ("control/bad_cosig", emitted["control"].hex(), amt124, shex124_bad_cosig, 0),
+        ]
+        ctrl_q = run_verifier_batch(qsb_verify, [], ctrl_batch)
+        ctrl_l = run_verifier_batch(lean_bin, ["--batch"], ctrl_batch)
+        if ctrl_q != [True, False, False] or ctrl_l != [True, False, False]:
+            raise AssertionError(f"unmutated Legacy control unexpected verdicts: qsb={ctrl_q}, lean={ctrl_l}")
+
+        for mut_id, _, _ in mutations:
+            mut_script = emitted[mut_id]
+
+            # Gate A: Emitter byte-equality vs --emit-legacy & mainnet/legacy-124-1-funding.hex MUST fail (RED)
+            emit_killed = (mut_script != canonical_lean_bytes) and (mut_script != orig_spk124)
+            if not emit_killed:
+                raise AssertionError(f"SURVIVED legacy emitter byte-equality check: {mut_id}")
+
+            # Gate B: Live spend verification on mainnet/legacy-124-1-spend.hex (+ corrupted-cosig spends) MUST fail (RED)
+            batch = [
+                (f"{mut_id}/valid_spend", mut_script.hex(), amt124, shex124, 0),
+                (f"{mut_id}/empty_cosig", mut_script.hex(), amt124, shex124_empty_cosig, 0),
+                (f"{mut_id}/bad_cosig", mut_script.hex(), amt124, shex124_bad_cosig, 0),
+            ]
+            q_out = run_verifier_batch(qsb_verify, [], batch)
+            l_out = run_verifier_batch(lean_bin, ["--batch"], batch)
+            if q_out != l_out:
+                raise AssertionError(f"Oracle mismatch during legacy mutation {mut_id}: qsb_verify={q_out}, lean={l_out}")
+
+            honest_spend_killed = not q_out[0]
+            cosig_corrupt_rejected = (not q_out[1]) and (not q_out[2])
+            if not (honest_spend_killed and cosig_corrupt_rejected):
+                raise AssertionError(
+                    f"SURVIVED legacy spend conformance check: {mut_id} (q_out={q_out}, emit_killed={emit_killed})"
+                )
+            kill_table.append((mut_id, len(mut_script), emit_killed, honest_spend_killed, cosig_corrupt_rejected, tuple(q_out)))
+
+    if os.path.exists(tmp_path_check):
+        raise AssertionError(f"TemporaryDirectory leaked at {tmp_path_check}")
+    return kill_table
+
+
 def main():
     ap = argparse.ArgumentParser(description="Adversarial differential fuzzer & mutation suite for PQSB Lean Script")
     ap.add_argument("--seed", type=int, default=20261207, help="Deterministic PRNG seed")
@@ -1886,16 +2611,29 @@ def main():
     for cat, cnt in sorted(cat_counts.items()):
         print(f"     {cat:24s}: {cnt:4d} cases")
 
-    # 3. Run tempfile.TemporaryDirectory() real-Lean mutation-testing harness
+    # 3. Run tempfile.TemporaryDirectory() real-Lean mutation-testing harnesses (SegWit + Legacy)
     kill_table = run_mutation_suite(qsb_verify, lean_bin, lake_bin)
     print(f"[ok] mutation harness: {len(kill_table)}/{len(kill_table)} SegwitBytecode.lean mutants KILLED in TemporaryDirectory:")
     for mut_id, sz, emit_k, lock_k, vm_k, vec in kill_table:
         vstr = "".join(str(int(b)) for b in vec)
         print(f"     KILLED {mut_id:38s} (len={sz}B, emit_red={emit_k}, spk_red={lock_k}, vm_red={vm_k}, vec={vstr})")
 
+    leg_kill_table = run_legacy_mutation_suite(qsb_verify, lean_bin, lake_bin)
+    print(
+        f"[ok] mutation harness: {len(leg_kill_table)}/{len(leg_kill_table)} LegacyBytecode.lean mutants KILLED in TemporaryDirectory:"
+    )
+    for mut_id, sz, emit_k, spend_k, cosig_k, vec in leg_kill_table:
+        vstr = "".join(str(int(b)) for b in vec)
+        print(
+            f"     KILLED {mut_id:38s} (len={sz}B, emit_red={emit_k}, spend_red={spend_k}, cosig_rej={cosig_k}, vec={vstr})"
+        )
+
+    tot_mut = len(kill_table) + len(leg_kill_table)
     print(
         f"lean_chaos.py: ALL PASSED (fuzz_cases={len(records)}, discrepancies=0, "
-        f"mutations_killed={len(kill_table)}/{len(kill_table)})"
+        f"segwit_mutations_killed={len(kill_table)}/{len(kill_table)}, "
+        f"legacy_mutations_killed={len(leg_kill_table)}/{len(leg_kill_table)}, "
+        f"total_mutations_killed={tot_mut}/{tot_mut})"
     )
     return 0
 
