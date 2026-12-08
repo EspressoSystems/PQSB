@@ -151,6 +151,17 @@ with the SHA extensions), then the CPU build. The spend is about
 1,180 vB (1,065 vB at levels 77, 85 and 93) and standard, so any node relays it. `spend` also takes a `lock.json` of
 an earlier SegWit lock, with pins or with none, and spends it as before.
 
+**If fees rise after broadcast.** If the signed SegWit PQSB spend is already in the mempool and its single output
+pays an ordinary wallet, the recipient can spend that unconfirmed output in a child transaction that pays for
+both transactions (child pays for parent, or CPFP). For this two-transaction package, the fee rate is the sum of
+the fees divided by the sum of the virtual sizes. The recipient needs enough value to pay the child fee and a
+wallet that can spend the unconfirmed output. If only the recipient controls that output, the sender needs their
+cooperation. The recipient can replace the child to raise the package fee rate without re-signing the PQSB spend.
+
+With the solver and verifier built and `BITCOIN_BIN` set as above, run `python3 tests/recipient_cpfp.py`.
+The test uses one regtest node with the parent already in its mempool. It checks mining after child replacement,
+not whether a package can get a low-fee parent into a peer's mempool.
+
 **Legacy PQSB.**
 
 ```sh
