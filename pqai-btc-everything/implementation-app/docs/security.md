@@ -46,7 +46,22 @@ Q tries succeed with chance at most Q · α. All the figures are recomputed by `
 
 Not assumed: that elliptic-curve discrete logarithms are hard. ECDSA is used for its algebra only.
 
-## The ordinary signature
+## One use, in practice
+
+The figures assume one use. Two ways that is lost in practice:
+
+* **A second payment to the address.** Bitcoin accepts a payment to an address that has already been spent from,
+    and nothing warns the sender. The coins are then held by a used lock, and there is no supported way to spend
+    them: they stay locked. While the payment is unconfirmed, its sender can replace it with one that pays a fresh
+    address, if their wallet allows replacement; once it is mined, it cannot be called back.
+* **An old backup.** A copy of `lock.json` is the same lock, not a new one. Restoring a copy made before the
+      spend and spending from it is a second spend of the same secrets: it shows more openings, and the bound above
+      is for one spend.
+
+So a fresh lock for every receipt, each address given out once, and a payment to a spent lock's address treated
+as locked for good.
+  
+  ## The ordinary signature
 
 SegWit PQSB ends with an ordinary ECDSA signature, from a key drawn for that lock. Against a classical attacker
 it holds as any Bitcoin key does, so the lock is at least as strong as an ordinary address. A quantum computer can
