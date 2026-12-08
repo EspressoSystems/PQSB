@@ -31,3 +31,5 @@ public import PQSB.Script.Core
 public import PQSB.Script.SegwitBytecode
 public import PQSB.Script.ToyOracle
 public import PQSB.Script.Segwit
+public import PQSB.Script.LegacyBytecode
+public import PQSB.Script.Legacy

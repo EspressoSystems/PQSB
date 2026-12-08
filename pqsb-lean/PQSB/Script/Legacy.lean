@@ -3178,7 +3178,7 @@ theorem LegacyRun.ordinary {ops : CryptoOps} {C : CurveData q E}
     rw [singleCode_Y] at a2 a4
     exact four_checks_ecv hspec hc1 a2 hc0 a4 (h.short j)
 
-/-- **Lemma `lem:impl` (Section 7.2, Appendix `app:script`), functional soundness.** From any
+/-- **Lemma `lem:impl` (Appendix `app:legacy-conformance`), functional soundness.** From any
 accepting execution of the PQSB-legacy script on an arbitrary initial stack (at most
 `MAX_STACK` items of at most `MAX_PUSH` bytes; the unlocking script need not be push-only), the
 extractor returns either a certificate that satisfies the ordinary relation, or an auxiliary
