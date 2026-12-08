@@ -3558,4 +3558,1138 @@ theorem legacy_accept_search_bound_of_binding (C : CurveData q E) (hq : q ≠ 2)
 
 end Layer2
 
+/-! ## Script codes of the legacy signature hash on a fixed prefix
+
+`FindAndDelete` and the removal of the separators scan the script code item by item. Items
+whose opcode is neither a separator nor the first byte of the deleted push are copied, so a
+prefix made of such items survives. -/
+
+/-- The opcode of a parsed item is the byte at its position. -/
+theorem parseOneAt_opcode {script : ByteArray} {pos : ℕ} {item : ScriptItem}
+    (h : parseOneAt script pos = some item) :
+    ∃ hp : pos < script.size, item.opcode = script[pos]'hp := by
+  unfold parseOneAt at h
+  dsimp only at h
+  split_ifs at h
+  all_goals
+    cases h
+    exact ⟨by assumption, rfl⟩
+
+/-- A slice that equals a nonempty pattern starts with the first byte of the pattern. -/
+theorem extract_eq_first {script pat : ByteArray} {pos : ℕ} {b0 : UInt8} {tl0 : List UInt8}
+    (hp : pos < script.size) (hpat : pat.data.toList = b0 :: tl0)
+    (h : script.extract pos (pos + pat.size) = pat) : script[pos]'hp = b0 := by
+  have hsz : pat.size = tl0.length + 1 := by
+    rw [← byteArray_data_toList_length, hpat, List.length_cons]
+  have h1 := congrArg (fun b : ByteArray => b.data.toList.head?) h
+  simp only [byteArray_extract_data_toList, Nat.add_sub_cancel_left, hpat, List.head?_cons, hsz,
+    List.head?_take, Nat.add_one_ne_zero, ↓reduceIte, List.head?_drop] at h1
+  rw [List.getElem?_eq_getElem (by rw [byteArray_data_toList_length]; exact hp)] at h1
+  rw [byteArray_getElem_eq_toList]
+  exact Option.some.inj h1
+
+theorem extract_append_extract (a : ByteArray) {i j k : ℕ} (hij : i ≤ j) (hjk : j ≤ k) :
+    a.extract i j ++ a.extract j k = a.extract i k := by
+  apply byteArray_eq_of_data_eq
+  rw [byteArray_append_data_toList, byteArray_extract_data_toList, byteArray_extract_data_toList,
+    byteArray_extract_data_toList, show k - i = (j - i) + (k - j) by omega, List.take_add,
+    List.drop_drop, show i + (j - i) = j by omega]
+
+theorem extract_self (a : ByteArray) (i : ℕ) : a.extract i i = ByteArray.empty := by
+  apply byteArray_eq_of_data_eq
+  rw [byteArray_extract_data_toList, Nat.sub_self, List.take_zero]
+  rfl
+
+theorem byteArray_append_empty (a : ByteArray) : a ++ ByteArray.empty = a := by
+  apply byteArray_eq_of_data_eq
+  rw [byteArray_append_data_toList]
+  exact List.append_nil _
+
+theorem byteArray_empty_append (a : ByteArray) : ByteArray.empty ++ a = a := by
+  apply byteArray_eq_of_data_eq
+  rw [byteArray_append_data_toList]
+  exact List.nil_append _
+
+theorem byteArray_append_assoc (a b c : ByteArray) : a ++ b ++ c = a ++ (b ++ c) := by
+  apply byteArray_eq_of_data_eq
+  simp only [byteArray_append_data_toList, List.append_assoc]
+
+/-- One step of `FindAndDelete` over an item that does not start like the pattern. -/
+theorem findAndDeleteFrom_step {script pat : ByteArray} {pos : ℕ} {item : ScriptItem}
+    {b0 : UInt8} {tl0 : List UInt8} (hi : parseOneAt script pos = some item)
+    (hpat : pat.data.toList = b0 :: tl0) (hne : item.opcode ≠ b0) (acc : ByteArray) :
+    findAndDeleteFrom script pat pos acc =
+      findAndDeleteFrom script pat (pos + item.rawLen)
+        (acc ++ script.extract pos (pos + item.rawLen)) := by
+  obtain ⟨hp, hop⟩ := parseOneAt_opcode hi
+  have hnm : ¬ (pat.size > 0 ∧ pos + pat.size ≤ script.size ∧
+      (script.extract pos (pos + pat.size) == pat) = true) := by
+    rintro ⟨-, -, heq⟩
+    exact hne (hop.trans (extract_eq_first hp hpat (by simpa using heq)))
+  rw [findAndDeleteFrom, dite_eq_left hp, dite_eq_right hnm]
+  split
+  · rename_i h1
+    rw [hi] at h1
+    cases h1
+  · rename_i it h1
+    rw [hi] at h1
+    cases h1
+    rfl
+
+/-- The accumulator of `FindAndDelete` is a prefix of its result. -/
+theorem findAndDeleteFrom_prefix (script pat : ByteArray) :
+    ∀ (n pos : ℕ) (acc : ByteArray), script.size - pos = n →
+      ∃ tl, (findAndDeleteFrom script pat pos acc).data.toList = acc.data.toList ++ tl := by
+  intro n
+  induction n using Nat.strong_induction_on with
+  | _ n ih =>
+    intro pos acc hn
+    rw [findAndDeleteFrom]
+    by_cases hp : pos < script.size
+    · rw [dite_eq_left hp]
+      by_cases hpat : pat.size > 0 ∧ pos + pat.size ≤ script.size ∧
+          (script.extract pos (pos + pat.size) == pat) = true
+      · rw [dite_eq_left hpat]
+        exact ih _ (by omega) _ _ rfl
+      · rw [dite_eq_right hpat]
+        split
+        · exact ⟨_, byteArray_append_data_toList _ _⟩
+        · rename_i item h1
+          have hb := parseOneAt_bounds h1
+          obtain ⟨tl, htl⟩ := ih _ (by omega) (pos + item.rawLen)
+            (acc ++ script.extract pos (pos + item.rawLen)) rfl
+          exact ⟨_, by rw [htl, byteArray_append_data_toList, List.append_assoc]⟩
+    · rw [dite_eq_right hp]
+      exact ⟨[], (List.append_nil _).symm⟩
+
+/-- `FindAndDelete` copies a prefix whose items do not start like the pattern. -/
+theorem findAndDeleteFrom_walk {pre X pat : ByteArray} {b0 : UInt8} {tl0 : List UInt8}
+    (hpat : pat.data.toList = b0 :: tl0) :
+    ∀ (fuel pos : ℕ) (its : List ScriptItem) (acc : ByteArray),
+      parseScriptFuel fuel pre pos = some its → (∀ it ∈ its, it.opcode ≠ b0) →
+      findAndDeleteFrom (pre ++ X) pat pos acc =
+        findAndDeleteFrom (pre ++ X) pat pre.size (acc ++ pre.extract pos pre.size) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro pos its acc h
+    simp [parseScriptFuel] at h
+  | succ fuel ih =>
+    intro pos its acc h hop
+    rw [parseScriptFuel] at h
+    by_cases hp : pos < pre.size
+    · rw [ite_eq_left hp] at h
+      cases hi : parseOneAt pre pos with
+      | none => simp [hi] at h
+      | some item =>
+        cases hr : parseScriptFuel fuel pre (pos + item.rawLen) with
+        | none => simp [hi, hr] at h
+        | some rest =>
+          simp only [hi, hr, Option.some.injEq] at h
+          subst h
+          have hb := parseOneAt_bounds hi
+          rw [findAndDeleteFrom_step (parseOneAt_append_left hi) hpat (hop item (by simp)) acc,
+            ih _ _ _ hr (fun it hit => hop it (by simp [hit])),
+            byteArray_extract_append_left _ _ _ _ hb.2, byteArray_append_assoc,
+            extract_append_extract pre (by omega) hb.2]
+    · rw [ite_eq_right hp] at h
+      by_cases he : pos = pre.size
+      · subst he
+        rw [extract_self, byteArray_append_empty]
+      · simp [he] at h
+
+/-- `FindAndDelete` keeps a prefix whose items do not start like the push of the signature. -/
+theorem findAndDelete_prefix {pre : ByteArray} {its : List ScriptItem} {sig : ByteArray}
+    {b0 : UInt8} {tl0 : List UInt8} (hpre : parseScript pre = some its)
+    (hpat : (encodePush sig).data.toList = b0 :: tl0) (hop : ∀ it ∈ its, it.opcode ≠ b0)
+    (X : ByteArray) : ∃ X', findAndDelete (pre ++ X) sig = pre ++ X' := by
+  unfold findAndDelete
+  rw [findAndDeleteFrom_walk hpat _ 0 its ByteArray.empty hpre hop, byteArray_extract_full,
+    byteArray_empty_append]
+  obtain ⟨tl, htl⟩ := findAndDeleteFrom_prefix (pre ++ X) (encodePush sig) _ pre.size pre rfl
+  exact ⟨ByteArray.mk tl.toArray, byteArray_eq_of_data_eq
+    (by rw [htl, byteArray_append_data_toList])⟩
+
+/-- One step of the removal of the separators over an item that is not a separator. -/
+theorem stripSeparatorsFrom_step {script : ByteArray} {pos : ℕ} {item : ScriptItem}
+    (hi : parseOneAt script pos = some item) (hne : item.opcode ≠ OP_CODESEPARATOR)
+    (acc : ByteArray) :
+    stripSeparatorsFrom script pos acc =
+      stripSeparatorsFrom script (pos + item.rawLen)
+        (acc ++ script.extract pos (pos + item.rawLen)) := by
+  obtain ⟨hp, -⟩ := parseOneAt_opcode hi
+  rw [stripSeparatorsFrom, dite_eq_left hp]
+  split
+  · rename_i h1
+    rw [hi] at h1
+    cases h1
+  · rename_i it h1
+    rw [hi] at h1
+    cases h1
+    rw [ite_eq_right (by simpa using hne)]
+
+/-- The accumulator of the removal of the separators is a prefix of its result. -/
+theorem stripSeparatorsFrom_prefix (script : ByteArray) :
+    ∀ (n pos : ℕ) (acc : ByteArray), script.size - pos = n →
+      ∃ tl, (stripSeparatorsFrom script pos acc).data.toList = acc.data.toList ++ tl := by
+  intro n
+  induction n using Nat.strong_induction_on with
+  | _ n ih =>
+    intro pos acc hn
+    rw [stripSeparatorsFrom]
+    by_cases hp : pos < script.size
+    · rw [dite_eq_left hp]
+      split
+      · exact ⟨_, byteArray_append_data_toList _ _⟩
+      · rename_i item h1
+        have hb := parseOneAt_bounds h1
+        split
+        · exact ih _ (by omega) _ _ rfl
+        · obtain ⟨tl, htl⟩ := ih _ (by omega) (pos + item.rawLen)
+            (acc ++ script.extract pos (pos + item.rawLen)) rfl
+          exact ⟨_, by rw [htl, byteArray_append_data_toList, List.append_assoc]⟩
+    · rw [dite_eq_right hp]
+      exact ⟨[], (List.append_nil _).symm⟩
+
+/-- The removal of the separators copies a prefix without separators. -/
+theorem stripSeparatorsFrom_walk {pre X : ByteArray} :
+    ∀ (fuel pos : ℕ) (its : List ScriptItem) (acc : ByteArray),
+      parseScriptFuel fuel pre pos = some its → (∀ it ∈ its, it.opcode ≠ OP_CODESEPARATOR) →
+      stripSeparatorsFrom (pre ++ X) pos acc =
+        stripSeparatorsFrom (pre ++ X) pre.size (acc ++ pre.extract pos pre.size) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro pos its acc h
+    simp [parseScriptFuel] at h
+  | succ fuel ih =>
+    intro pos its acc h hop
+    rw [parseScriptFuel] at h
+    by_cases hp : pos < pre.size
+    · rw [ite_eq_left hp] at h
+      cases hi : parseOneAt pre pos with
+      | none => simp [hi] at h
+      | some item =>
+        cases hr : parseScriptFuel fuel pre (pos + item.rawLen) with
+        | none => simp [hi, hr] at h
+        | some rest =>
+          simp only [hi, hr, Option.some.injEq] at h
+          subst h
+          have hb := parseOneAt_bounds hi
+          rw [stripSeparatorsFrom_step (parseOneAt_append_left hi) (hop item (by simp)) acc,
+            ih _ _ _ hr (fun it hit => hop it (by simp [hit])),
+            byteArray_extract_append_left _ _ _ _ hb.2, byteArray_append_assoc,
+            extract_append_extract pre (by omega) hb.2]
+    · rw [ite_eq_right hp] at h
+      by_cases he : pos = pre.size
+      · subst he
+        rw [extract_self, byteArray_append_empty]
+      · simp [he] at h
+
+/-- The removal of the separators keeps a prefix without separators. -/
+theorem stripSeparators_prefix {pre : ByteArray} {its : List ScriptItem}
+    (hpre : parseScript pre = some its) (hop : ∀ it ∈ its, it.opcode ≠ OP_CODESEPARATOR)
+    (X : ByteArray) : ∃ X', stripSeparators (pre ++ X) = pre ++ X' := by
+  unfold stripSeparators
+  rw [stripSeparatorsFrom_walk _ 0 its ByteArray.empty hpre hop, byteArray_extract_full,
+    byteArray_empty_append]
+  obtain ⟨tl, htl⟩ := stripSeparatorsFrom_prefix (pre ++ X) _ pre.size pre rfl
+  exact ⟨ByteArray.mk tl.toArray, byteArray_eq_of_data_eq
+    (by rw [htl, byteArray_append_data_toList])⟩
+
+/-- A prefix of the script code is clean for the signatures of the sizes `ns` when it is a
+sequence of whole items, none of which is a separator or starts like a push of such a size. -/
+def CleanPrefix (pre : ByteArray) (ns : List ℕ) : Prop :=
+  ∃ its, parseScript pre = some its ∧ (∀ it ∈ its, it.opcode ≠ OP_CODESEPARATOR) ∧
+    ∀ n ∈ ns, ∀ it ∈ its, it.opcode ≠ UInt8.ofNat n
+
+theorem cleanPrefix_of_check {pre : ByteArray} {ns : List ℕ}
+    (h : (match parseScript pre with
+      | some its => its.all fun it =>
+          it.opcode != OP_CODESEPARATOR && ns.all fun n => it.opcode != UInt8.ofNat n
+      | none => false) = true) : CleanPrefix pre ns := by
+  cases hp : parseScript pre with
+  | none => simp [hp] at h
+  | some its =>
+    simp only [hp, List.all_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq] at h
+    exact ⟨its, hp, fun it hit => (h it hit).1, fun n hn it hit => (h it hit).2 n hn⟩
+
+/-- The script code of a single signature check keeps a clean prefix. -/
+theorem legSingleCode_prefix {pre : ByteArray} {ns : List ℕ} (hpre : CleanPrefix pre ns)
+    {sig : ByteArray} (h0 : 0 < sig.size) (h75 : sig.size ≤ 75) (hn : sig.size ∈ ns)
+    (X : ByteArray) : ∃ X', legSingleCode (pre ++ X) sig = pre ++ X' := by
+  obtain ⟨its, hp, hsep, hop⟩ := hpre
+  obtain ⟨X1, h1⟩ := findAndDelete_prefix hp (encodePush_data h0 h75) (hop _ hn) X
+  obtain ⟨X2, h2⟩ := stripSeparators_prefix hp hsep X1
+  exact ⟨X2, by rw [legSingleCode, h1, h2]⟩
+
+/-- The script code of a multisig keeps a clean prefix. -/
+theorem legMultisigCode_prefix {pre : ByteArray} {ns : List ℕ} (hpre : CleanPrefix pre ns)
+    {sigs : List ByteArray} (hs : ∀ s ∈ sigs, 0 < s.size ∧ s.size ≤ 75 ∧ s.size ∈ ns)
+    (X : ByteArray) : ∃ X', legMultisigCode (pre ++ X) sigs = pre ++ X' := by
+  obtain ⟨its, hp, hsep, hop⟩ := hpre
+  have key : ∀ (sigs : List ByteArray), (∀ s ∈ sigs, 0 < s.size ∧ s.size ≤ 75 ∧ s.size ∈ ns) →
+      ∀ X, ∃ X1, sigs.foldl findAndDelete (pre ++ X) = pre ++ X1 := by
+    intro sigs
+    induction sigs with
+    | nil => exact fun _ X => ⟨X, rfl⟩
+    | cons s sigs ih =>
+      intro hs X
+      obtain ⟨h0, h75, hn⟩ := hs s (by simp)
+      obtain ⟨X1, h1⟩ := findAndDelete_prefix hp (encodePush_data h0 h75) (hop _ hn) X
+      rw [List.foldl_cons, h1]
+      exact ih (fun s' hs' => hs s' (by simp [hs'])) X1
+  obtain ⟨X1, h1⟩ := key sigs hs X
+  obtain ⟨X2, h2⟩ := stripSeparators_prefix hp hsep X1
+  exact ⟨X2, by rw [legMultisigCode, h1, h2]⟩
+
+/-- The default toy digest of a legacy script code reads the hash-type byte and the first 29
+bytes of the code. -/
+theorem defaultToyDig_base_of_prefix (q : ℕ) {pre X : ByteArray} (hpre : 29 ≤ pre.size)
+    (v : Fin 256) :
+    defaultToyDig q .base (pre ++ X) v =
+      ((bigEndianNatAux 0 (0x22 :: 0x01 :: v.toUInt8 :: pre.data.toList.take 29) : ℕ) : ZMod q) := by
+  unfold defaultToyDig
+  dsimp only
+  rw [toySha256_of_prefix (L := UInt8.ofNat 1 :: v.toUInt8 :: pre.data.toList.take 29)
+    (tl := pre.data.toList.drop 29 ++ X.data.toList)
+    (by rw [List.length_cons, List.length_cons, List.length_take, byteArray_data_toList_length]
+        omega)
+    (by rw [byteArray_append_data_toList, byteArray_append_data_toList]
+        simp only [List.cons_append, List.nil_append]
+        rw [← List.append_assoc, List.take_append_drop])]
+  rfl
+
+/-! ## Accepting runs of single checks
+
+The converse direction for the opcodes that check signatures, and two bridges from computed
+facts to `Runs` and `Parses`. They serve to exhibit an accepted spend at the end of this file. -/
+
+theorem runs_of_eval {seg : ByteArray} {st st' : ExecState}
+    (h : (parseScript seg).bind (fun its => evalOps ops ver script its st) = some st') :
+    Runs ops ver script seg st st' := by
+  obtain ⟨its, hp, he⟩ := Option.bind_eq_some_iff.mp h
+  exact ⟨its, hp, he⟩
+
+theorem parses_of_isSome {seg : ByteArray} (h : (parseScript seg).isSome = true) : Parses seg :=
+  Option.isSome_iff_exists.mp h
+
+theorem csv_run {pub sig : ByteArray} {R : Stack} {n pc pb : ℕ}
+    (hc : checkSig ops ver (singleSigScriptCode ver script pb sig) sig pub = some true)
+    (hn : n + 1 ≤ MAX_OPS) (hlen : R.length ≤ MAX_STACK) :
+    Runs ops ver script (ByteArray.mk #[OP_CHECKSIGVERIFY]) (mkSt (pub :: sig :: R) n pc pb)
+      (mkSt R (n + 1) (pc + 1) pb) := by
+  rw [runs_iff_of_parse (parse_ops [OP_CHECKSIGVERIFY] (by decide))]
+  show evalOps ops ver script [opItem OP_CHECKSIGVERIFY] _ = _
+  rw [evalOps_cons, Option.bind_eq_some_iff]
+  exact ⟨_, step_checksigverify_iff.mpr ⟨pub, sig, R, rfl, hc, hn, hlen, rfl⟩, rfl⟩
+
+theorem checksig_run {pub sig : ByteArray} {R : Stack} {n pc pb : ℕ}
+    (hc : checkSig ops ver (singleSigScriptCode ver script pb sig) sig pub = some true)
+    (hn : n + 1 ≤ MAX_OPS) (hlen : R.length + 1 ≤ MAX_STACK) :
+    Runs ops ver script (ByteArray.mk #[OP_CHECKSIG]) (mkSt (pub :: sig :: R) n pc pb)
+      (mkSt (boolBytes true :: R) (n + 1) (pc + 1) pb) := by
+  rw [runs_iff_of_parse (parse_ops [OP_CHECKSIG] (by decide))]
+  show evalOps ops ver script [opItem OP_CHECKSIG] _ = _
+  rw [evalOps_cons, Option.bind_eq_some_iff]
+  exact ⟨_, step_checksig_iff.mpr ⟨pub, sig, R, true, rfl, hc, hn, hlen, rfl⟩, rfl⟩
+
+theorem cmsv_run {nkB nsB dummy : ByteArray} {keys sigs : List ByteArray} {rest : Stack}
+    {n pc pb : ℕ} (hk : decodeNum nkB = some (keys.length : ℤ))
+    (hkm : keys.length ≤ MAX_MULTISIG_KEYS) (hs : decodeNum nsB = some (sigs.length : ℤ))
+    (hsk : sigs.length ≤ keys.length) (hd : dummy.size = 0)
+    (hc : checkMultisigLoop ops ver (multisigScriptCode ver script pb sigs) sigs keys = some true)
+    (hn : n + 1 + keys.length ≤ MAX_OPS) (hlen : rest.length ≤ MAX_STACK) :
+    Runs ops ver script (ByteArray.mk #[OP_CHECKMULTISIGVERIFY])
+      (mkSt (nkB :: (keys ++ nsB :: (sigs ++ dummy :: rest))) n pc pb)
+      (mkSt rest (n + 1 + keys.length) (pc + 1) pb) := by
+  rw [runs_iff_of_parse (parse_ops [OP_CHECKMULTISIGVERIFY] (by decide))]
+  show evalOps ops ver script [opItem OP_CHECKMULTISIGVERIFY] _ = _
+  rw [evalOps_cons, Option.bind_eq_some_iff]
+  exact ⟨_, step_cmsv_iff.mpr
+    ⟨nkB, keys, nsB, sigs, dummy, rest, rfl, hk, hkm, hs, hsk, hd, hc, hn, hlen, rfl⟩, rfl⟩
+
+theorem checkMultisigLoop_three {sc s1 s2 s3 k1 k2 k3 : ByteArray}
+    (h1 : checkSig ops ver sc s1 k1 = some true) (h2 : checkSig ops ver sc s2 k2 = some true)
+    (h3 : checkSig ops ver sc s3 k3 = some true) :
+    checkMultisigLoop ops ver sc [s1, s2, s3] [k1, k2, k3] = some true := by
+  simp [checkMultisigLoop, h1, h2, h3]
+
+theorem legCodeScr_split (params : LegacyParams) :
+    legCodeScr params = legHead params ++ (legSlot0Before (params.D 0) ++
+      (ByteArray.mk #[OP_CODESEPARATOR] ++ legCodeV params)) := by
+  simp only [legCodeScr, legacyFourScript, legPreV, byteArray_append_assoc]
+
+theorem legCodeV_split (params : LegacyParams) :
+    ∃ X, legCodeV params = (legSlot0After ++ legPushScalars params 0) ++ X := by
+  constructor
+  rw [byteArray_append_assoc]
+  simp only [legCodeV, legMid, legPool, byteArray_append_assoc]
+  rfl
+
+/-! ## An accepted four-slot spend on the toy primitives
+
+A concrete four-slot lock on the default toy primitives over `toyCurve 257`: every auxiliary
+slot opens one of `K = 4` entries, and every scalar list has two commitments. The interpreter
+accepts it on an explicit initial stack, and that stack satisfies every hypothesis of
+`legacy_impl_sound` at once. So the theorems of this file have content. All the computations
+are checked by the kernel on small numbers. -/
+
+section ToyLegacy
+
+/-- A signature check of the default toy primitives succeeds on an encoded signature and an
+encoded key that satisfy the toy ECDSA condition at the digest of the script code. -/
+theorem toy_checkSig_ver (ver : SigVersion) {sc : ByteArray} {r s : ℕ}
+    {Q : ZMod defaultToyPrime} (v : Fin 256)
+    (hr0 : 0 < r) (hr : r < defaultToyPrime) (hs0 : 0 < s) (hs : s < defaultToyPrime)
+    (hecv : ECV (toyCurve defaultToyPrime).G (toyCurve defaultToyPrime).xc Q
+      (defaultToyDig defaultToyPrime ver sc v) (r : ZMod defaultToyPrime)
+      (s : ZMod defaultToyPrime)) :
+    checkSig defaultToyOps ver sc (encodeStrictDER r s v)
+      (toyEncodePt defaultToyPrime Q) = some true := by
+  have hq := defaultToyPrime_le
+  have : NeZero defaultToyPrime := ⟨(Fact.out : defaultToyPrime.Prime).ne_zero⟩
+  have hder := parseStrictDER_encodeStrictDER hr0 (lt_of_lt_of_le hr hq) hs0
+    (lt_of_lt_of_le hs hq) v
+  have hsz := parseStrictDER_size hder hr0 hs0
+  have hsz0 : ((encodeStrictDER r s v).size == 0) = false := by
+    rw [hsz]; simp
+  have hver := (toyEcdsaVerify_eq_true_iff defaultToyPrime hq (defaultToyDig defaultToyPrime)
+    (ver := ver) (sc := sc) hder (toyDecodePt_encodePt hq Q)).mpr
+    ⟨hr0, hr, hs0, hs, hecv⟩
+  unfold checkSig
+  simp only [hsz0, Bool.false_eq_true, ↓reduceIte, hder, isValidPubkey_toyEncodePt]
+  exact congrArg some hver
+
+/-- The toy digest of a legacy script code that starts with `pre`. -/
+def toyPreDig (pre : ByteArray) (v : Fin 256) : ZMod defaultToyPrime :=
+  ((bigEndianNatAux 0 (0x22 :: 0x01 :: v.toUInt8 :: pre.data.toList.take 29) : ℕ) :
+    ZMod defaultToyPrime)
+
+/-- A legacy signature check on the toy primitives, from the value of the digest and a
+verification point. -/
+theorem toy_check_base {sc : ByteArray} {y : ZMod defaultToyPrime}
+    (hy : defaultToyDig defaultToyPrime .base sc 1 = y) (r s : ℕ) (Q U : ZMod defaultToyPrime)
+    (h : 0 < r ∧ r < defaultToyPrime ∧ 0 < s ∧ s < defaultToyPrime ∧ Q ≠ 0 ∧
+      (r : ZMod defaultToyPrime) ≠ 0 ∧ (s : ZMod defaultToyPrime) ≠ 0 ∧ U ≠ 0 ∧
+      U * U = (r : ZMod defaultToyPrime) ∧ y + (r : ZMod defaultToyPrime) * Q = s * U) :
+    checkSig defaultToyOps .base sc (encodeStrictDER r s 1)
+      (toyEncodePt defaultToyPrime Q) = some true := by
+  obtain ⟨hr0, hr, hs0, hs, hQ, hrz, hsz, hU, hx, he⟩ := h
+  exact toy_checkSig_ver .base 1 hr0 hr hs0 hs (by rw [hy]; exact toy_ecv hQ hrz hsz hU hx he)
+
+/-- The scalar signatures `(r, s)` of the four slots, with `r = 193`, the first component of
+`R = 2⁻¹ G` on `toyCurve 257`, and `s = 2, 3, 5, 7`. -/
+def toyLS0 : ByteArray := encodeStrictDER 193 2 1
+
+@[inherit_doc toyLS0]
+def toyLS1 : ByteArray := encodeStrictDER 193 3 1
+
+@[inherit_doc toyLS0]
+def toyLS2 : ByteArray := encodeStrictDER 193 5 1
+
+@[inherit_doc toyLS0]
+def toyLS3 : ByteArray := encodeStrictDER 193 7 1
+
+/-- The short signatures of the four slots. -/
+def toyLT0 : ByteArray := encodeStrictDER 64 3 1
+
+@[inherit_doc toyLT0]
+def toyLT1 : ByteArray := encodeStrictDER 64 108 1
+
+@[inherit_doc toyLT0]
+def toyLT2 : ByteArray := encodeStrictDER 64 109 1
+
+@[inherit_doc toyLT0]
+def toyLT3 : ByteArray := encodeStrictDER 64 38 1
+
+/-- The recovered keys `A` of the four slots. -/
+def toyLA0 : ByteArray := toyEncodePt defaultToyPrime 237
+
+@[inherit_doc toyLA0]
+def toyLA1 : ByteArray := toyEncodePt defaultToyPrime 122
+
+@[inherit_doc toyLA0]
+def toyLA2 : ByteArray := toyEncodePt defaultToyPrime 126
+
+@[inherit_doc toyLA0]
+def toyLA3 : ByteArray := toyEncodePt defaultToyPrime 130
+
+/-- The recovered keys `B` of the four slots. -/
+def toyLB0 : ByteArray := toyEncodePt defaultToyPrime 120
+
+@[inherit_doc toyLB0]
+def toyLB1 : ByteArray := toyEncodePt defaultToyPrime 256
+
+@[inherit_doc toyLB0]
+def toyLB2 : ByteArray := toyEncodePt defaultToyPrime 251
+
+@[inherit_doc toyLB0]
+def toyLB3 : ByteArray := toyEncodePt defaultToyPrime 72
+
+/-- The keys under which the dummy signatures of the three auxiliary slots verify. -/
+def toyLP0 : ByteArray := toyEncodePt defaultToyPrime 72
+
+@[inherit_doc toyLP0]
+def toyLP1 : ByteArray := toyEncodePt defaultToyPrime 201
+
+@[inherit_doc toyLP0]
+def toyLP2 : ByteArray := toyEncodePt defaultToyPrime 73
+
+/-- The auxiliary openings of the three auxiliary slots. -/
+def toyLU0 : ByteArray := ByteArray.mk #[0x07]
+
+@[inherit_doc toyLU0]
+def toyLU1 : ByteArray := ByteArray.mk #[0x08]
+
+@[inherit_doc toyLU0]
+def toyLU2 : ByteArray := ByteArray.mk #[0x09]
+
+/-- The co-signature. -/
+def toyLOrd : ByteArray := encodeStrictDER 9 3 1
+
+/-- The dummy signatures of the four auxiliary entries. -/
+def toyLD0 : ByteArray := encodeStrictDER 4 1 1
+
+@[inherit_doc toyLD0]
+def toyLD1 : ByteArray := encodeStrictDER 4 2 1
+
+@[inherit_doc toyLD0]
+def toyLD2 : ByteArray := encodeStrictDER 4 3 1
+
+@[inherit_doc toyLD0]
+def toyLD3 : ByteArray := encodeStrictDER 4 4 1
+
+/-- The toy lock: short signatures of nine bytes, one auxiliary entry per slot out of four, two
+scalar commitments per list. Entry `0` of scalar list `i` commits to the scalar signature of
+slot `i`, and auxiliary entry `j` to the opening of auxiliary slot `j`; the other entries are
+fixed fillers. -/
+def toyLegacyParams : LegacyParams where
+  D := fun _ => 9
+  t := fun _ => 1
+  K := 4
+  Ns := fun _ => 2
+  scalarCom := fun i j =>
+    if j.val = 0 then defaultToyOps.sha1 (![toyLS0, toyLS1, toyLS2, toyLS3] i)
+    else ByteArray.mk (List.replicate 20 (UInt8.ofNat (0x50 + i.val))).toArray
+  auxCom := fun e =>
+    match e.val with
+    | 0 => legAuxHash defaultToyOps 0 toyLU0
+    | 1 => legAuxHash defaultToyOps 1 toyLU1
+    | 2 => legAuxHash defaultToyOps 2 toyLU2
+    | _ => ByteArray.mk (List.replicate 20 (0x60 : UInt8)).toArray
+  dummySig := fun e => ![toyLD0, toyLD1, toyLD2, toyLD3] e
+  pub := toyEncodePt defaultToyPrime 86
+
+/-- The initial stack of the toy spend, top first: the co-signature, slot 0 with scalar index
+`0`, and the three auxiliary slots, each with its list index, opening, dummy key, `B`, `A`, `T`,
+`Σ` and scalar index `9`. -/
+def toyLegacyInit : List ByteArray :=
+  [toyLOrd, toyLA0, toyLT0, toyLB0, toyLS0, ByteArray.empty,
+   encodeNum 3, toyLU0, toyLP0, toyLB1, toyLA1, toyLT1, toyLS1, encodeNum 9,
+   encodeNum 4, toyLU1, toyLP1, toyLB2, toyLA2, toyLT2, toyLS2, encodeNum 9,
+   encodeNum 5, toyLU2, toyLP2, toyLB3, toyLA3, toyLT3, toyLS3, encodeNum 9]
+
+/-- The first items of the script: the head. -/
+theorem toyLHead_clean : CleanPrefix (legHead toyLegacyParams) [9, 10] :=
+  cleanPrefix_of_check (by decide +kernel)
+
+/-- The first items of the script after slot 0's separator: its last checks and the scalar
+commitments of list 0. -/
+theorem toyLPreV_clean :
+    CleanPrefix (legSlot0After ++ legPushScalars toyLegacyParams 0) [9, 10] :=
+  cleanPrefix_of_check (by decide +kernel)
+
+theorem toyLHead_size : 29 ≤ (legHead toyLegacyParams).size := by decide +kernel
+
+theorem toyLPreV_size : 29 ≤ (legSlot0After ++ legPushScalars toyLegacyParams 0).size := by
+  decide +kernel
+
+/-- The digests of the script codes that start with the head, and with the first items after
+slot 0's separator, with hash-type byte `1`. -/
+theorem toyLHead_dig : toyPreDig (legHead toyLegacyParams) 1 = 6 := by decide +kernel
+
+@[inherit_doc toyLHead_dig]
+theorem toyLPreV_dig : toyPreDig (legSlot0After ++ legPushScalars toyLegacyParams 0) 1 = 228 := by
+  decide +kernel
+
+/-- The toy digests of the script codes of the toy lock: the whole script and the script after
+slot 0's separator, with one signature or the signatures of a multisig deleted. -/
+theorem toyL_dig_scr {sig : ByteArray}
+    (hsz : 0 < sig.size ∧ sig.size ≤ 75 ∧ sig.size ∈ [9, 10]) (v : Fin 256) :
+    defaultToyDig defaultToyPrime .base (legSingleCode (legCodeScr toyLegacyParams) sig) v =
+      toyPreDig (legHead toyLegacyParams) v := by
+  obtain ⟨X, hX⟩ := legSingleCode_prefix toyLHead_clean hsz.1 hsz.2.1 hsz.2.2
+    (legSlot0Before (toyLegacyParams.D 0) ++
+      (ByteArray.mk #[OP_CODESEPARATOR] ++ legCodeV toyLegacyParams))
+  rw [legCodeScr_split, hX]
+  exact defaultToyDig_base_of_prefix _ toyLHead_size v
+
+@[inherit_doc toyL_dig_scr]
+theorem toyL_dig_V {sig : ByteArray}
+    (hsz : 0 < sig.size ∧ sig.size ≤ 75 ∧ sig.size ∈ [9, 10]) (v : Fin 256) :
+    defaultToyDig defaultToyPrime .base (legSingleCode (legCodeV toyLegacyParams) sig) v =
+      toyPreDig (legSlot0After ++ legPushScalars toyLegacyParams 0) v := by
+  obtain ⟨X0, hV⟩ := legCodeV_split toyLegacyParams
+  obtain ⟨X, hX⟩ := legSingleCode_prefix toyLPreV_clean hsz.1 hsz.2.1 hsz.2.2 X0
+  rw [hV, hX]
+  exact defaultToyDig_base_of_prefix _ toyLPreV_size v
+
+@[inherit_doc toyL_dig_scr]
+theorem toyL_dig_M {sigs : List ByteArray}
+    (hsz : ∀ sg ∈ sigs, 0 < sg.size ∧ sg.size ≤ 75 ∧ sg.size ∈ [9, 10]) (v : Fin 256) :
+    defaultToyDig defaultToyPrime .base (legMultisigCode (legCodeV toyLegacyParams) sigs) v =
+      toyPreDig (legSlot0After ++ legPushScalars toyLegacyParams 0) v := by
+  obtain ⟨X0, hV⟩ := legCodeV_split toyLegacyParams
+  obtain ⟨X, hX⟩ := legMultisigCode_prefix toyLPreV_clean hsz X0
+  rw [hV, hX]
+  exact defaultToyDig_base_of_prefix _ toyLPreV_size v
+
+/-- A check of an individual signature on the whole script. -/
+theorem toyL_check_scr (r s : ℕ) (Q U : ZMod defaultToyPrime)
+    (hsz : 0 < (encodeStrictDER r s 1).size ∧ (encodeStrictDER r s 1).size ≤ 75 ∧
+      (encodeStrictDER r s 1).size ∈ [9, 10])
+    (h : 0 < r ∧ r < defaultToyPrime ∧ 0 < s ∧ s < defaultToyPrime ∧ Q ≠ 0 ∧
+      (r : ZMod defaultToyPrime) ≠ 0 ∧ (s : ZMod defaultToyPrime) ≠ 0 ∧ U ≠ 0 ∧
+      U * U = (r : ZMod defaultToyPrime) ∧ 6 + (r : ZMod defaultToyPrime) * Q = s * U) :
+    checkSig defaultToyOps .base
+      (singleSigScriptCode .base (legacyFourScript toyLegacyParams) 0 (encodeStrictDER r s 1))
+      (encodeStrictDER r s 1) (toyEncodePt defaultToyPrime Q) = some true := by
+  rw [singleCode_scr]
+  exact toy_check_base ((toyL_dig_scr hsz 1).trans toyLHead_dig) r s Q U h
+
+/-- A check of an individual signature on the script after slot 0's separator. -/
+theorem toyL_check_V (r s : ℕ) (Q U : ZMod defaultToyPrime)
+    (hsz : 0 < (encodeStrictDER r s 1).size ∧ (encodeStrictDER r s 1).size ≤ 75 ∧
+      (encodeStrictDER r s 1).size ∈ [9, 10])
+    (h : 0 < r ∧ r < defaultToyPrime ∧ 0 < s ∧ s < defaultToyPrime ∧ Q ≠ 0 ∧
+      (r : ZMod defaultToyPrime) ≠ 0 ∧ (s : ZMod defaultToyPrime) ≠ 0 ∧ U ≠ 0 ∧
+      U * U = (r : ZMod defaultToyPrime) ∧ 228 + (r : ZMod defaultToyPrime) * Q = s * U) :
+    checkSig defaultToyOps .base
+      (singleSigScriptCode .base (legacyFourScript toyLegacyParams)
+        (legOffsetV toyLegacyParams) (encodeStrictDER r s 1))
+      (encodeStrictDER r s 1) (toyEncodePt defaultToyPrime Q) = some true := by
+  rw [singleCode_V]
+  exact toy_check_base ((toyL_dig_V hsz 1).trans toyLPreV_dig) r s Q U h
+
+/-- The multisig of an auxiliary slot: the short signature under `B`, the dummy signature under
+its key, and the scalar signature under `A`, on the script after slot 0's separator with the
+three signatures deleted. -/
+theorem toyL_check_multi (x t d sd sH : ℕ) (B Pd A U1 U2 U3 : ZMod defaultToyPrime)
+    (hsz : ∀ sg ∈ [encodeStrictDER x t 1, encodeStrictDER d sd 1, encodeStrictDER 193 sH 1],
+      0 < sg.size ∧ sg.size ≤ 75 ∧ sg.size ∈ [9, 10])
+    (h1 : 0 < x ∧ x < defaultToyPrime ∧ 0 < t ∧ t < defaultToyPrime ∧ B ≠ 0 ∧
+      (x : ZMod defaultToyPrime) ≠ 0 ∧ (t : ZMod defaultToyPrime) ≠ 0 ∧ U1 ≠ 0 ∧
+      U1 * U1 = (x : ZMod defaultToyPrime) ∧ 228 + (x : ZMod defaultToyPrime) * B = t * U1)
+    (h2 : 0 < d ∧ d < defaultToyPrime ∧ 0 < sd ∧ sd < defaultToyPrime ∧ Pd ≠ 0 ∧
+      (d : ZMod defaultToyPrime) ≠ 0 ∧ (sd : ZMod defaultToyPrime) ≠ 0 ∧ U2 ≠ 0 ∧
+      U2 * U2 = (d : ZMod defaultToyPrime) ∧ 228 + (d : ZMod defaultToyPrime) * Pd = sd * U2)
+    (h3 : 0 < 193 ∧ 193 < defaultToyPrime ∧ 0 < sH ∧ sH < defaultToyPrime ∧ A ≠ 0 ∧
+      ((193 : ℕ) : ZMod defaultToyPrime) ≠ 0 ∧ (sH : ZMod defaultToyPrime) ≠ 0 ∧ U3 ≠ 0 ∧
+      U3 * U3 = ((193 : ℕ) : ZMod defaultToyPrime) ∧
+      228 + ((193 : ℕ) : ZMod defaultToyPrime) * A = sH * U3) :
+    checkMultisigLoop defaultToyOps .base
+      (multisigScriptCode .base (legacyFourScript toyLegacyParams) (legOffsetV toyLegacyParams)
+        [encodeStrictDER x t 1, encodeStrictDER d sd 1, encodeStrictDER 193 sH 1])
+      [encodeStrictDER x t 1, encodeStrictDER d sd 1, encodeStrictDER 193 sH 1]
+      [toyEncodePt defaultToyPrime B, toyEncodePt defaultToyPrime Pd,
+        toyEncodePt defaultToyPrime A] = some true := by
+  rw [multisigCode_V]
+  have hy := (toyL_dig_M hsz 1).trans toyLPreV_dig
+  exact checkMultisigLoop_three (toy_check_base hy x t B U1 h1) (toy_check_base hy d sd Pd U2 h2)
+    (toy_check_base hy 193 sH A U3 h3)
+
+/-- The co-signature check. -/
+theorem toyL_ord : checkSig defaultToyOps .base
+    (singleSigScriptCode .base (legacyFourScript toyLegacyParams) 0 toyLOrd) toyLOrd
+    toyLegacyParams.pub = some true :=
+  toyL_check_scr 9 3 86 3 (by decide +kernel) (by decide)
+
+/-- The four checks of slot 0. -/
+theorem toyL_HA0 : checkSig defaultToyOps .base
+    (singleSigScriptCode .base (legacyFourScript toyLegacyParams) 0 toyLS0) toyLS0 toyLA0 =
+      some true :=
+  toyL_check_scr 193 2 237 129 (by decide +kernel) (by decide)
+
+@[inherit_doc toyL_HA0]
+theorem toyL_TB0 : checkSig defaultToyOps .base
+    (singleSigScriptCode .base (legacyFourScript toyLegacyParams) 0 toyLT0) toyLT0 toyLB0 =
+      some true :=
+  toyL_check_scr 64 3 120 249 (by decide +kernel) (by decide)
+
+@[inherit_doc toyL_HA0]
+theorem toyL_TA0 : checkSig defaultToyOps .base
+    (singleSigScriptCode .base (legacyFourScript toyLegacyParams) (legOffsetV toyLegacyParams)
+      toyLT0) toyLT0 toyLA0 = some true :=
+  toyL_check_V 64 3 237 249 (by decide +kernel) (by decide)
+
+@[inherit_doc toyL_HA0]
+theorem toyL_HB0 : checkSig defaultToyOps .base
+    (singleSigScriptCode .base (legacyFourScript toyLegacyParams) (legOffsetV toyLegacyParams)
+      toyLS0) toyLS0 toyLB0 = some true :=
+  toyL_check_V 193 2 120 129 (by decide +kernel) (by decide)
+
+/-- The multisigs of the three auxiliary slots. -/
+theorem toyL_multi0 : checkMultisigLoop defaultToyOps .base
+    (multisigScriptCode .base (legacyFourScript toyLegacyParams) (legOffsetV toyLegacyParams)
+      [toyLT1, toyLD0, toyLS1])
+    [toyLT1, toyLD0, toyLS1] [toyLB1, toyLP0, toyLA1] = some true :=
+  toyL_check_multi 64 108 4 1 3 256 72 122 249 2 129 (by decide +kernel) (by decide) (by decide)
+    (by decide)
+
+@[inherit_doc toyL_multi0]
+theorem toyL_multi1 : checkMultisigLoop defaultToyOps .base
+    (multisigScriptCode .base (legacyFourScript toyLegacyParams) (legOffsetV toyLegacyParams)
+      [toyLT2, toyLD1, toyLS2])
+    [toyLT2, toyLD1, toyLS2] [toyLB2, toyLP1, toyLA2] = some true :=
+  toyL_check_multi 64 109 4 2 5 251 201 126 8 2 129 (by decide +kernel) (by decide) (by decide)
+    (by decide)
+
+@[inherit_doc toyL_multi0]
+theorem toyL_multi2 : checkMultisigLoop defaultToyOps .base
+    (multisigScriptCode .base (legacyFourScript toyLegacyParams) (legOffsetV toyLegacyParams)
+      [toyLT3, toyLD2, toyLS3])
+    [toyLT3, toyLD2, toyLS3] [toyLB3, toyLP2, toyLA3] = some true :=
+  toyL_check_multi 64 38 4 3 7 72 73 130 249 2 129 (by decide +kernel) (by decide) (by decide)
+    (by decide)
+
+/-- The deferred checks of the three auxiliary slots, on the short script codes after their
+separators. -/
+theorem toyL_late (j : Fin 3) :
+    checkSig defaultToyOps .base
+      (singleSigScriptCode .base (legacyFourScript toyLegacyParams) (legOffsetY toyLegacyParams j)
+        (![toyLS1, toyLS2, toyLS3] j)) (![toyLS1, toyLS2, toyLS3] j)
+      (![toyLB1, toyLB2, toyLB3] j) = some true ∧
+    checkSig defaultToyOps .base
+      (singleSigScriptCode .base (legacyFourScript toyLegacyParams) (legOffsetY toyLegacyParams j)
+        (![toyLT1, toyLT2, toyLT3] j)) (![toyLT1, toyLT2, toyLT3] j)
+      (![toyLA1, toyLA2, toyLA3] j) = some true := by
+  rw [singleCode_Y, singleCode_Y]
+  revert j
+  decide +kernel
+
+end ToyLegacy
+
+section ToyLegacyRun
+
+/-- The pool of the toy lock at the entry of auxiliary slots 0, 1, 2 and after the last one:
+each slot takes the first scalar commitment of its list and the dummy signature of its entry. -/
+def toyLPool0 : List ByteArray := (legStartPool toyLegacyParams 0).map PoolItem.bytes
+
+@[inherit_doc toyLPool0]
+def toyLPool1 : List ByteArray := (toyLPool0.eraseIdx 9).eraseIdx 1
+
+@[inherit_doc toyLPool0]
+def toyLPool2 : List ByteArray := (toyLPool1.eraseIdx 9).eraseIdx 2
+
+@[inherit_doc toyLPool0]
+def toyLPool3 : List ByteArray := (toyLPool2.eraseIdx 9).eraseIdx 3
+
+/-- The pieces of the toy script between its signature checks: the head without its check, the
+two fetches of slot 0, its separator, its `OP_2DUP`, the pool with auxiliary slot 0 up to its
+multisig, auxiliary slots 1 and 2 up to their multisigs, and a separator with the four fetches
+of the deferred checks. -/
+def toyLF1 : ByteArray :=
+  ByteArray.mk #[OP_DEPTH] ++ encodeSmallInt toyLegacyParams.expectedStackLen ++
+    ByteArray.mk #[OP_EQUALVERIFY] ++ encodePush toyLegacyParams.pub
+
+@[inherit_doc toyLF1]
+def toyLF2 : ByteArray := encodeSmallInt 3 ++ ByteArray.mk #[OP_PICK, OP_OVER]
+
+@[inherit_doc toyLF1]
+def toyLF3 : ByteArray :=
+  ByteArray.mk #[OP_OVER, OP_SIZE] ++ encodeSmallInt 9 ++ ByteArray.mk #[OP_EQUALVERIFY] ++
+    encodeSmallInt 3 ++ ByteArray.mk #[OP_PICK]
+
+@[inherit_doc toyLF1]
+def toyLSlotPre (j : Fin 3) : ByteArray :=
+  (legSlot toyLegacyParams j).extract 0 ((legSlot toyLegacyParams j).size - 1)
+
+@[inherit_doc toyLF1]
+def toyLF6 : ByteArray := legPool toyLegacyParams ++ toyLSlotPre 0
+
+@[inherit_doc toyLF1]
+def toyLF9 : ByteArray :=
+  ByteArray.mk #[OP_CODESEPARATOR] ++ (legLateBody toyLegacyParams 0).extract 0 8
+
+/-- The toy script as the sequence of its check-free pieces and its signature checks. -/
+def toyLSegs : List ByteArray :=
+  [toyLF1, ByteArray.mk #[OP_CHECKSIGVERIFY],
+   toyLF2, ByteArray.mk #[OP_CHECKSIGVERIFY],
+   toyLF3, ByteArray.mk #[OP_CHECKSIGVERIFY],
+   ByteArray.mk #[OP_CODESEPARATOR], ByteArray.mk #[OP_CHECKSIGVERIFY],
+   ByteArray.mk #[OP_2DUP], ByteArray.mk #[OP_CHECKSIGVERIFY],
+   toyLF6, ByteArray.mk #[OP_CHECKMULTISIGVERIFY],
+   toyLSlotPre 1, ByteArray.mk #[OP_CHECKMULTISIGVERIFY],
+   toyLSlotPre 2, ByteArray.mk #[OP_CHECKMULTISIGVERIFY],
+   toyLF9, ByteArray.mk #[OP_CHECKSIGVERIFY], ByteArray.mk #[OP_CHECKSIGVERIFY],
+   toyLF9, ByteArray.mk #[OP_CHECKSIGVERIFY], ByteArray.mk #[OP_CHECKSIGVERIFY],
+   toyLF9, ByteArray.mk #[OP_CHECKSIGVERIFY], ByteArray.mk #[OP_CHECKSIG]]
+
+theorem toyLSegs_eq : legacyFourScript toyLegacyParams = concatBytes toyLSegs := by
+  decide +kernel
+
+/-- The items that slots 0, 1, 2 leave on the stack for the deferred checks. -/
+def toyLRet : List ByteArray :=
+  [toyLB0, toyLS0, toyLB1, toyLA1, toyLT1, toyLS1, toyLB2, toyLA2, toyLT2, toyLS2]
+
+/-- The check-free pieces of the toy script run between the states that the signature checks
+expect. Each run is computed by the kernel. -/
+theorem toyL_run1 : Runs defaultToyOps .base (legacyFourScript toyLegacyParams) toyLF1
+    (mkSt toyLegacyInit 0 0 0)
+    (mkSt (toyLegacyParams.pub :: toyLOrd :: toyLegacyInit.drop 1) 2 38 0) :=
+  runs_of_eval (by decide +kernel)
+
+@[inherit_doc toyL_run1]
+theorem toyL_run2 : Runs defaultToyOps .base (legacyFourScript toyLegacyParams) toyLF2
+    (mkSt (toyLegacyInit.drop 1) 3 39 0)
+    (mkSt (toyLA0 :: toyLS0 :: toyLegacyInit.drop 1) 5 42 0) :=
+  runs_of_eval (by decide +kernel)
+
+@[inherit_doc toyL_run1]
+theorem toyL_run3 : Runs defaultToyOps .base (legacyFourScript toyLegacyParams) toyLF3
+    (mkSt (toyLegacyInit.drop 1) 6 43 0)
+    (mkSt (toyLB0 :: toyLT0 :: toyLegacyInit.drop 1) 10 49 0) :=
+  runs_of_eval (by decide +kernel)
+
+@[inherit_doc toyL_run1]
+theorem toyL_run4 : Runs defaultToyOps .base (legacyFourScript toyLegacyParams)
+    (ByteArray.mk #[OP_CODESEPARATOR]) (mkSt (toyLegacyInit.drop 1) 11 50 0)
+    (mkSt (toyLA0 :: toyLT0 :: toyLegacyInit.drop 3) 12 51 (legOffsetV toyLegacyParams)) :=
+  runs_of_eval (by decide +kernel)
+
+@[inherit_doc toyL_run1]
+theorem toyL_run5 : Runs defaultToyOps .base (legacyFourScript toyLegacyParams)
+    (ByteArray.mk #[OP_2DUP])
+    (mkSt (toyLegacyInit.drop 3) 13 52 (legOffsetV toyLegacyParams))
+    (mkSt (toyLB0 :: toyLS0 :: toyLegacyInit.drop 3) 14 53 (legOffsetV toyLegacyParams)) :=
+  runs_of_eval (by decide +kernel)
+
+@[inherit_doc toyL_run1]
+theorem toyL_run6 : Runs defaultToyOps .base (legacyFourScript toyLegacyParams) toyLF6
+    (mkSt (toyLegacyInit.drop 3) 15 54 (legOffsetV toyLegacyParams))
+    (mkSt (encodeNum 3 :: ([toyLB1, toyLP0, toyLA1] ++ encodeNum 3 ::
+        ([toyLT1, toyLD0, toyLS1] ++ ByteArray.empty :: (toyLPool1 ++
+          (toyLRet.take 6 ++ toyLegacyInit.drop 14))))) 42 401 (legOffsetV toyLegacyParams)) :=
+  runs_of_eval (by decide +kernel)
+
+@[inherit_doc toyL_run1]
+theorem toyL_run7 : Runs defaultToyOps .base (legacyFourScript toyLegacyParams) (toyLSlotPre 1)
+    (mkSt (toyLPool1 ++ (toyLRet.take 6 ++ toyLegacyInit.drop 14)) 46 402
+      (legOffsetV toyLegacyParams))
+    (mkSt (encodeNum 3 :: ([toyLB2, toyLP1, toyLA2] ++ encodeNum 3 ::
+        ([toyLT2, toyLD1, toyLS2] ++ ByteArray.empty :: (toyLPool2 ++
+          (toyLRet ++ toyLegacyInit.drop 22))))) 66 445 (legOffsetV toyLegacyParams)) :=
+  runs_of_eval (by decide +kernel)
+
+@[inherit_doc toyL_run1]
+theorem toyL_run8 : Runs defaultToyOps .base (legacyFourScript toyLegacyParams) (toyLSlotPre 2)
+    (mkSt (toyLPool2 ++ (toyLRet ++ toyLegacyInit.drop 22)) 70 446 (legOffsetV toyLegacyParams))
+    (mkSt (encodeNum 3 :: ([toyLB3, toyLP2, toyLA3] ++ encodeNum 3 ::
+        ([toyLT3, toyLD2, toyLS3] ++ ByteArray.empty :: (toyLPool3 ++
+          (toyLRet ++ [toyLB3, toyLA3, toyLT3, toyLS3]))))) 90 489
+      (legOffsetV toyLegacyParams)) :=
+  runs_of_eval (by decide +kernel)
+
+@[inherit_doc toyL_run1]
+theorem toyL_run9 : Runs defaultToyOps .base (legacyFourScript toyLegacyParams) toyLF9
+    (mkSt (toyLPool3 ++ (toyLRet ++ [toyLB3, toyLA3, toyLT3, toyLS3])) 94 490
+      (legOffsetV toyLegacyParams))
+    (mkSt (toyLB1 :: toyLS1 :: toyLA1 :: toyLT1 :: (toyLPool3 ++ (toyLB0 :: toyLS0 ::
+        toyLRet.drop 6 ++ [toyLB3, toyLA3, toyLT3, toyLS3]))) 99 499
+      (legOffsetY toyLegacyParams 0)) :=
+  runs_of_eval (by decide +kernel)
+
+@[inherit_doc toyL_run1]
+theorem toyL_run10 : Runs defaultToyOps .base (legacyFourScript toyLegacyParams) toyLF9
+    (mkSt (toyLPool3 ++ (toyLB0 :: toyLS0 :: toyLRet.drop 6 ++
+      [toyLB3, toyLA3, toyLT3, toyLS3])) 101 501 (legOffsetY toyLegacyParams 0))
+    (mkSt (toyLB2 :: toyLS2 :: toyLA2 :: toyLT2 :: (toyLPool3 ++
+        [toyLB0, toyLS0, toyLB3, toyLA3, toyLT3, toyLS3])) 106 510
+      (legOffsetY toyLegacyParams 1)) :=
+  runs_of_eval (by decide +kernel)
+
+@[inherit_doc toyL_run1]
+theorem toyL_run11 : Runs defaultToyOps .base (legacyFourScript toyLegacyParams) toyLF9
+    (mkSt (toyLPool3 ++ [toyLB0, toyLS0, toyLB3, toyLA3, toyLT3, toyLS3]) 108 512
+      (legOffsetY toyLegacyParams 1))
+    (mkSt (toyLB3 :: toyLS3 :: toyLA3 :: toyLT3 :: (toyLPool3 ++ [toyLB0, toyLS0])) 113 521
+      (legOffsetY toyLegacyParams 2)) :=
+  runs_of_eval (by decide +kernel)
+
+theorem runs_concat_nil {a : ExecState} :
+    Parses (concatBytes []) ∧ Runs ops ver script (concatBytes []) a a :=
+  ⟨⟨[], parseScript_empty⟩, runs_empty_iff.mpr rfl⟩
+
+theorem runs_concat_cons {s : ByteArray} {ss : List ByteArray} {a b c : ExecState}
+    (hs : Parses s) (h1 : Runs ops ver script s a b)
+    (h2 : Parses (concatBytes ss) ∧ Runs ops ver script (concatBytes ss) b c) :
+    Parses (concatBytes (s :: ss)) ∧ Runs ops ver script (concatBytes (s :: ss)) a c := by
+  rw [concatBytes_cons]
+  exact ⟨hs.append h2.1, (Runs.append_iff hs h2.1).mpr ⟨b, h1, h2.2⟩⟩
+
+/-- **The toy script runs** from the initial stack and leaves a true item on top. -/
+theorem toyL_run : Runs defaultToyOps .base (legacyFourScript toyLegacyParams)
+    (legacyFourScript toyLegacyParams) (mkSt toyLegacyInit 0 0 0)
+    (mkSt (boolBytes true :: (toyLPool3 ++ [toyLB0, toyLS0])) 115 523
+      (legOffsetY toyLegacyParams 2)) := by
+  have pC : Parses (ByteArray.mk #[OP_CHECKSIGVERIFY]) :=
+    parses_ops [OP_CHECKSIGVERIFY] (by decide)
+  have pM : Parses (ByteArray.mk #[OP_CHECKMULTISIGVERIFY]) :=
+    parses_ops [OP_CHECKMULTISIGVERIFY] (by decide)
+  have pK : Parses (ByteArray.mk #[OP_CHECKSIG]) := parses_ops [OP_CHECKSIG] (by decide)
+  have pS : Parses (ByteArray.mk #[OP_CODESEPARATOR]) :=
+    parses_ops [OP_CODESEPARATOR] (by decide)
+  have pD : Parses (ByteArray.mk #[OP_2DUP]) := parses_ops [OP_2DUP] (by decide)
+  have p1 : Parses toyLF1 := parses_of_isSome (by decide +kernel)
+  have p2 : Parses toyLF2 := parses_of_isSome (by decide +kernel)
+  have p3 : Parses toyLF3 := parses_of_isSome (by decide +kernel)
+  have p6 : Parses toyLF6 := parses_of_isSome (by decide +kernel)
+  have p7 : Parses (toyLSlotPre 1) := parses_of_isSome (by decide +kernel)
+  have p8 : Parses (toyLSlotPre 2) := parses_of_isSome (by decide +kernel)
+  have p9 : Parses toyLF9 := parses_of_isSome (by decide +kernel)
+  have h : Runs defaultToyOps .base (legacyFourScript toyLegacyParams) (concatBytes toyLSegs)
+      (mkSt toyLegacyInit 0 0 0) (mkSt (boolBytes true :: (toyLPool3 ++ [toyLB0, toyLS0])) 115 523
+        (legOffsetY toyLegacyParams 2)) := (runs_concat_cons p1 toyL_run1 <|
+    runs_concat_cons pC (csv_run toyL_ord (by decide) (by decide +kernel)) <|
+    runs_concat_cons p2 toyL_run2 <|
+    runs_concat_cons pC (csv_run toyL_HA0 (by decide) (by decide +kernel)) <|
+    runs_concat_cons p3 toyL_run3 <|
+    runs_concat_cons pC (csv_run toyL_TB0 (by decide) (by decide +kernel)) <|
+    runs_concat_cons pS toyL_run4 <|
+    runs_concat_cons pC (csv_run toyL_TA0 (by decide) (by decide +kernel)) <|
+    runs_concat_cons pD toyL_run5 <|
+    runs_concat_cons pC (csv_run toyL_HB0 (by decide) (by decide +kernel)) <|
+    runs_concat_cons p6 toyL_run6 <|
+    runs_concat_cons pM (cmsv_run (keys := [toyLB1, toyLP0, toyLA1])
+      (sigs := [toyLT1, toyLD0, toyLS1]) (by decide +kernel) (by decide) (by decide +kernel)
+      (by decide) (by decide) toyL_multi0 (by decide) (by decide +kernel)) <|
+    runs_concat_cons p7 toyL_run7 <|
+    runs_concat_cons pM (cmsv_run (keys := [toyLB2, toyLP1, toyLA2])
+      (sigs := [toyLT2, toyLD1, toyLS2]) (by decide +kernel) (by decide) (by decide +kernel)
+      (by decide) (by decide) toyL_multi1 (by decide) (by decide +kernel)) <|
+    runs_concat_cons p8 toyL_run8 <|
+    runs_concat_cons pM (cmsv_run (keys := [toyLB3, toyLP2, toyLA3])
+      (sigs := [toyLT3, toyLD2, toyLS3]) (by decide +kernel) (by decide) (by decide +kernel)
+      (by decide) (by decide) toyL_multi2 (by decide) (by decide +kernel)) <|
+    runs_concat_cons p9 toyL_run9 <|
+    runs_concat_cons pC (csv_run (toyL_late 0).1 (by decide) (by decide +kernel)) <|
+    runs_concat_cons pC (csv_run (toyL_late 0).2 (by decide) (by decide +kernel)) <|
+    runs_concat_cons p9 toyL_run10 <|
+    runs_concat_cons pC (csv_run (toyL_late 1).1 (by decide) (by decide +kernel)) <|
+    runs_concat_cons pC (csv_run (toyL_late 1).2 (by decide) (by decide +kernel)) <|
+    runs_concat_cons p9 toyL_run11 <|
+    runs_concat_cons pC (csv_run (toyL_late 2).1 (by decide) (by decide +kernel)) <|
+    runs_concat_cons pK (checksig_run (toyL_late 2).2 (by decide) (by decide +kernel)) <|
+    runs_concat_nil).2
+  rw [← toyLSegs_eq] at h
+  exact h
+
+/-- **The interpreter accepts the toy spend.** -/
+theorem toy_legacy_accept :
+    evalLegacyScript defaultToyOps (legacyFourScript toyLegacyParams) toyLegacyInit = true := by
+  rw [evalLegacyScript_true_iff]
+  exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, _, _, _, toyL_run, rfl, rfl,
+    castToBool_boolBytes true⟩
+
+end ToyLegacyRun
+
+section ToyLegacyNonvacuous
+
+theorem toyLegacy_setup : LegacySetupOK toyLegacyParams where
+  scalar_size := by decide +kernel
+  scalar_not_der := by decide +kernel
+  aux_size := by decide +kernel
+  aux_not_der := by decide +kernel
+  dummy_size := by decide +kernel
+  pub_size := by decide +kernel
+  D_le := by decide +kernel
+  D_ne := by decide +kernel
+  Ns_pos := by decide +kernel
+  K_pos := by decide +kernel
+  t_pos := by decide +kernel
+  t_le := by decide +kernel
+
+theorem toyLegacy_init :
+    toyLegacyInit.length ≤ MAX_STACK ∧ ∀ b ∈ toyLegacyInit, b.size ≤ MAX_PUSH := by
+  decide +kernel
+
+/-- No item of the toy stack is a SHA-1 preimage of an auxiliary commitment. -/
+theorem toyLegacy_no_preimage :
+    ∀ pre ∈ toyLegacyInit, ∀ e, defaultToyOps.sha1 pre ≠ toyLegacyParams.auxCom e := by
+  decide +kernel
+
+/-- An unlocking script of the toy spend: the pushes of the initial stack, bottom first. -/
+def toyLegacyUnlock : ByteArray := concatBytes (toyLegacyInit.reverse.map encodePush)
+
+/-- **The interpreter accepts the toy spend from its unlocking script.** -/
+theorem toy_legacy_spend :
+    evalLegacySpend defaultToyOps toyLegacyUnlock (legacyFourScript toyLegacyParams) = true := by
+  have h : evalScript defaultToyOps .base toyLegacyUnlock [] = some toyLegacyInit := by
+    decide +kernel
+  unfold evalLegacySpend
+  rw [h]
+  exact toy_legacy_accept
+
+/-- The scalar entries that the toy spend discloses: entry `0` of the list of every slot. -/
+def toyLScalar (i : Fin 4) : ScalarEntry toyLegacyParams := ⟨i, ⟨0, Nat.zero_lt_two⟩⟩
+
+/-- The secrets of the scalar entries of the toy lock. -/
+def toyLSTable (e : ScalarEntry toyLegacyParams) : ZMod defaultToyPrime :=
+  if e.idx.val = 0 then ![2, 3, 5, 7] e.slot else 0
+
+/-- The canonical digest pairs of the four slots of the toy spend. -/
+def toyLZ : Fin 4 → ZMod defaultToyPrime × ZMod defaultToyPrime :=
+  ![(228, 6), (66, 228), (4, 228), (114, 228)]
+
+/-- The digests of the earlier script code of a slot, by hash-type byte. -/
+def toyLY1 (i : Fin 4) (v : Fin 256) : ZMod defaultToyPrime :=
+  Fin.cases (toyPreDig (legHead toyLegacyParams) v)
+    (fun _ => toyPreDig (legSlot0After ++ legPushScalars toyLegacyParams 0) v) i
+
+/-- The digests of the later script code of a slot, by hash-type byte. -/
+def toyLY0 (i : Fin 4) (v : Fin 256) : ZMod defaultToyPrime :=
+  Fin.cases (toyPreDig (legSlot0After ++ legPushScalars toyLegacyParams 0) v)
+    (fun j => defaultToyDig defaultToyPrime .base
+      (legSingleCode (legCodeY toyLegacyParams j) (legShortSig toyLegacyParams toyLegacyInit j.succ))
+      v) i
+
+theorem toyL_sig_sizes (i : Fin 4) :
+    (0 < (legScalarSig toyLegacyParams toyLegacyInit i).size ∧
+      (legScalarSig toyLegacyParams toyLegacyInit i).size ≤ 75 ∧
+      (legScalarSig toyLegacyParams toyLegacyInit i).size ∈ [9, 10]) ∧
+    (0 < (legShortSig toyLegacyParams toyLegacyInit i).size ∧
+      (legShortSig toyLegacyParams toyLegacyInit i).size ≤ 75 ∧
+      (legShortSig toyLegacyParams toyLegacyInit i).size ∈ [9, 10]) := by
+  revert i
+  decide +kernel
+
+theorem toyL_multisig_sizes (c : LegacyCert toyLegacyParams) (j : Fin 3) :
+    ∀ s ∈ legMultisigSigs toyLegacyParams toyLegacyInit c j,
+      0 < s.size ∧ s.size ≤ 75 ∧ s.size ∈ [9, 10] := by
+  have hD : ∀ e, 0 < (toyLegacyParams.dummySig e).size ∧ (toyLegacyParams.dummySig e).size ≤ 75 ∧
+      (toyLegacyParams.dummySig e).size ∈ [9, 10] := by decide +kernel
+  intro s hs
+  simp only [legMultisigSigs, legMultisigSigList, List.mem_append, List.mem_cons, List.mem_map,
+    List.not_mem_nil, or_false] at hs
+  rcases hs with (rfl | ⟨m, -, rfl⟩) | rfl
+  · exact (toyL_sig_sizes j.succ).2
+  · exact hD _
+  · exact (toyL_sig_sizes j.succ).1
+
+/-- The certificate of the toy spend uses the disclosed scalar entries: the scalar signature of
+slot `i` hashes to no other scalar commitment of the lock. -/
+theorem toyL_scalarSlot {c : LegacyCert toyLegacyParams}
+    (hord : LegacyOrdinary defaultToyOps (toyCurve defaultToyPrime) (defaultToyDig defaultToyPrime)
+      (toyDecodePt defaultToyPrime) toyLegacyParams toyLegacyInit c) :
+    c.scalarSlot = toyLScalar := by
+  have huniq : ∀ (i sl : Fin 4) (ix : Fin (toyLegacyParams.Ns sl)),
+      defaultToyOps.sha1 (legScalarSig toyLegacyParams toyLegacyInit i) =
+        toyLegacyParams.scalarCom sl ix → sl = i ∧ ix.val = 0 := by decide +kernel
+  funext i
+  have h := hord.scalar_hash i
+  rcases hsl : c.scalarSlot i with ⟨sl, ix⟩
+  rw [hsl] at h
+  obtain ⟨rfl, hix⟩ := huniq i sl ix h
+  unfold toyLScalar
+  congr 1
+  exact Fin.ext hix
+
+/-- The digests of the script codes of the toy spend, for any certificate. -/
+theorem toyL_digests (c : LegacyCert toyLegacyParams) :
+    LegacyDigests (defaultToyDig defaultToyPrime) toyLegacyParams toyLegacyInit c toyLY0 toyLY1
+      toyLZ := by
+  have hz : ∀ j : Fin 3, (toyLZ j.succ).2 = 228 := by decide +kernel
+  have hYS : ∀ j : Fin 3, defaultToyDig defaultToyPrime .base
+      (legSingleCode (legCodeY toyLegacyParams j)
+        (legScalarSig toyLegacyParams toyLegacyInit j.succ)) 1 = (toyLZ j.succ).1 := by
+    decide +kernel
+  have hYT : ∀ j : Fin 3, defaultToyDig defaultToyPrime .base
+      (legSingleCode (legCodeY toyLegacyParams j)
+        (legShortSig toyLegacyParams toyLegacyInit j.succ)) 1 = (toyLZ j.succ).1 := by
+    decide +kernel
+  intro i
+  refine Fin.cases ?_ (fun j => ?_) i
+  · exact ⟨(toyL_dig_scr (toyL_sig_sizes 0).1 1).trans toyLHead_dig,
+      (toyL_dig_V (toyL_sig_sizes 0).1 1).trans toyLPreV_dig,
+      (toyL_dig_scr (toyL_sig_sizes 0).2 1).trans toyLHead_dig,
+      (toyL_dig_V (toyL_sig_sizes 0).2 1).trans toyLPreV_dig,
+      fun v _ => toyL_dig_scr (toyL_sig_sizes 0).2 v,
+      fun v _ => toyL_dig_V (toyL_sig_sizes 0).2 v⟩
+  · simp only [legCodeHA, legCodeHB, legCodeTB, legCodeTA, toyLY0, toyLY1, Fin.cases_succ]
+    have hM := toyL_dig_M (toyL_multisig_sizes c j)
+    exact ⟨((hM 1).trans toyLPreV_dig).trans (hz j).symm, hYS j,
+      ((hM 1).trans toyLPreV_dig).trans (hz j).symm, hYT j, fun v _ => hM v, fun _ _ => trivial⟩
+
+/-- **The binding hypothesis holds for the toy spend**, with the secrets `toyLSTable`. -/
+theorem toyL_bound {c : LegacyCert toyLegacyParams} (hsel : c.scalarSlot = toyLScalar) :
+    LegacyOpeningBound (toyCurve defaultToyPrime) toyLegacyParams toyLSTable toyLegacyInit c := by
+  have hder : ∀ i : Fin 4, parseStrictDER (legScalarSig toyLegacyParams toyLegacyInit i) =
+      some (193, ![2, 3, 5, 7] i, 1) := by decide +kernel
+  have hs : ∀ i : Fin 4, ((![2, 3, 5, 7] i : ℕ) : ZMod defaultToyPrime) =
+      toyLSTable (toyLScalar i) := by decide +kernel
+  intro i
+  rw [hsel]
+  exact ⟨193, ![2, 3, 5, 7] i, hder i, toy_r, hs i⟩
+
+/-- **The theorems of this file are not vacuous.** For the toy lock and the initial stack
+`toyLegacyInit` on the default toy primitives:
+
+* every hypothesis of `legacy_impl_sound` holds, the acceptance by the interpreter included;
+* the extractor returns a certificate, and it satisfies the ordinary relation;
+* that certificate uses the disclosed scalar entries, the digests of its script codes are
+  `toyLZ`, and its openings are bound, so every hypothesis of `legacy_accept_relaxed` holds;
+* so the relaxed predicate holds in all four slots. -/
+theorem toy_legacy_nonvacuous :
+    (CryptoSpec defaultToyOps (toyCurve defaultToyPrime) (defaultToyDig defaultToyPrime)
+        (toyDecodePt defaultToyPrime) ∧
+      LegacySetupOK toyLegacyParams ∧
+      (toyLegacyInit.length ≤ MAX_STACK ∧ ∀ b ∈ toyLegacyInit, b.size ≤ MAX_PUSH) ∧
+      evalLegacyScript defaultToyOps (legacyFourScript toyLegacyParams) toyLegacyInit = true) ∧
+    ∃ c, extractLegacy toyLegacyParams toyLegacyInit = some (Sum.inl c) ∧
+      LegacyOrdinary defaultToyOps (toyCurve defaultToyPrime) (defaultToyDig defaultToyPrime)
+        (toyDecodePt defaultToyPrime) toyLegacyParams toyLegacyInit c ∧
+      c.scalarSlot = toyLScalar ∧
+      LegacyDigests (defaultToyDig defaultToyPrime) toyLegacyParams toyLegacyInit c toyLY0 toyLY1
+        toyLZ ∧
+      LegacyOpeningBound (toyCurve defaultToyPrime) toyLegacyParams toyLSTable toyLegacyInit c ∧
+      ∀ i : Fin 4, PQSB.RelaxedAccepts (toyCurve defaultToyPrime) (toyLegacyParams.D i)
+        (toyLSTable (toyLScalar i)) (toyLY0 i) (toyLY1 i) (toyLZ i).1 (toyLZ i).2 := by
+  refine ⟨⟨defaultToyCryptoSpec, toyLegacy_setup, toyLegacy_init, toy_legacy_accept⟩, ?_⟩
+  obtain ⟨c, hext, hord⟩ := legacy_impl_sound_ordinary defaultToyOps (toyCurve defaultToyPrime)
+    (defaultToyDig defaultToyPrime) (toyDecodePt defaultToyPrime) defaultToyCryptoSpec
+    toyLegacyParams toyLegacy_setup toyLegacyInit toyLegacy_init toy_legacy_accept
+    toyLegacy_no_preimage
+  have hsel := toyL_scalarSlot hord
+  have hrel := legacy_accept_relaxed defaultToyOps (toyCurve defaultToyPrime)
+    (defaultToyDig defaultToyPrime) (toyDecodePt defaultToyPrime) toyLegacyParams toyLSTable
+    toyLY0 toyLY1 toyLZ toyLegacyInit c hord (toyL_digests c) (toyL_bound hsel)
+  rw [hsel] at hrel
+  exact ⟨c, hext, hord, hsel, toyL_digests c, toyL_bound hsel, hrel⟩
+
+/-- The challenge with the digest pairs `toyLZ` lies in the event of
+`legacy_accept_event_subset`, in both of its forms: that event is inhabited. -/
+theorem toy_legacy_bindingRun :
+    LegacyBindingRun (toyCurve defaultToyPrime) toyLegacyParams toyLScalar toyLSTable
+      (fun _ : Unit => toyLY0) (fun _ : Unit => toyLY1) (toyLZ, ()) := by
+  refine ⟨defaultToyOps, defaultToyDig defaultToyPrime, toyDecodePt defaultToyPrime,
+    toyLegacyInit, defaultToyCryptoSpec, toyLegacy_init, toy_legacy_accept,
+    toyLegacy_no_preimage, fun c hc => ?_⟩
+  obtain ⟨c', hext, hord⟩ := legacy_impl_sound_ordinary defaultToyOps (toyCurve defaultToyPrime)
+    (defaultToyDig defaultToyPrime) (toyDecodePt defaultToyPrime) defaultToyCryptoSpec
+    toyLegacyParams toyLegacy_setup toyLegacyInit toyLegacy_init toy_legacy_accept
+    toyLegacy_no_preimage
+  rw [hc] at hext
+  obtain rfl : c = c' := Sum.inl.inj (Option.some.inj hext)
+  have hsel := toyL_scalarSlot hord
+  exact ⟨toyL_digests c, fun i => ⟨i, congrFun hsel i⟩, toyL_bound hsel⟩
+
+@[inherit_doc toy_legacy_bindingRun]
+theorem toy_legacy_boundRun :
+    LegacyBoundRun (toyCurve defaultToyPrime) toyLegacyParams toyLScalar toyLSTable
+      (fun _ : Unit => toyLY0) (fun _ : Unit => toyLY1) (toyLZ, ()) :=
+  toy_legacy_bindingRun.boundRun toyLegacy_setup
+
+end ToyLegacyNonvacuous
+
 end PQSB.Script
