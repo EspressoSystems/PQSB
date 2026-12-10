@@ -8,8 +8,11 @@
 3. The same transactions in a chain of real raw blocks served by two stand-ins for Esplora APIs (--source esplora):
    the scan finds and checks each; a block, a witness or a spent transaction that a source changed is refused (the
    other source's is used, or the scan stops), and so are sources that keep differing on a block's hash.
-4. On regtest (BITCOIN_BIN): a SegWit lock with pins at level 64's real lengths and a Legacy lock at D = 58, funded and
-   spent on a node, then scanned over RPC; then a reorg of the block with the SegWit spend.
+   The lock with tags over groups: every level's script classifies as its layout and level; a spend of each of the three
+   layouts at test lengths (a test lock, found by Python, on a made-up funding) passes every check, and is refused with
+   one satoshi less, with two tags exchanged, and with a witness that leaves more arrangements than the layout's cap.
+4. On regtest (BITCOIN_BIN): a SegWit lock with tags and one with pins at level 64's real lengths and a Legacy lock at
+   D = 58, funded and spent on a node, then scanned over RPC; then a reorg of the block with the SegWit spend with pins.
 """
 import re
 import ast
@@ -24,7 +27,7 @@ from decimal import Decimal
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from qsb2 import check, esplora, legacy_four, p2wsh_pins, scan
+from qsb2 import check, esplora, legacy_four, p2wsh_pins, p2wsh_tags, scan
 from qsb2.script import sha256d
 from qsb2.tx import varint
 from qsb2.script import push, num, OP_CHECKMULTISIG
@@ -86,6 +89,63 @@ def from_hex(cat):
         if mode == 'legacy':
             c2 = cat.classify(fund.outputs[inp.vout][1], 'legacy')
             test('  the funding output classifies as the same layout and level', c2 and (c2['layout'], c2['level']) == (layout, level))
+
+
+def tag_locks(cat):
+    print('The lock with tags over groups: its levels by their scripts, and a spend of each layout at test lengths')
+    names = {}
+    for b, (limits, n, sched, sizes, cap) in sorted(p2wsh_tags.LEVELS.items()):
+        cls = cat.classify(p2wsh_tags.TagLock.level(b).script, 'segwit')
+        names[b] = cls and cls['layout']
+        if not (cls and cls['layout'] == f'p2wsh-tags-{sizes}' and cls['level'] == b and cls['D'] == list(limits)
+                and cls['family'].p.cap == cap and abs(scan.forgery_bits(cls) - b) < 0.01):
+            test(f'level {b} classifies as p2wsh-tags-{sizes}, level {b}, with its bound', False, f'{cls}')
+    test('each of the 10 levels classifies as its layout and level, with a bound of its whole bits',
+         len(names) == 10 and set(names.values()) == {'p2wsh-tags-422', 'p2wsh-tags-224', 'p2wsh-tags-424'}, f'{names}')
+    for b in (80, 79, 77):
+        lock = p2wsh_tags.TagLock.level(b, test=True)
+        fund = Tx(2, 0); fund.inputs.append(Input('11' * 32, 0, 0xfffffffd)); fund.outputs = [(100_000, scan.p2wsh_spk(lock.script))]
+        tx = Tx(2, 0); tx.inputs.append(Input(fund.txid(), 0, 0xfffffffd)); tx.outputs = [(99_000, b'\x00\x14' + bytes(20))]
+        sol, tries = lock.search(tx, 100_000)
+        tx.inputs[0].witness = wit = lock.witness(tx, 100_000, sol)
+        spk = scan.p2wsh_spk(lock.script)
+        cls = cat.classify(lock.script, 'segwit')
+        name = f'p2wsh-tags-{lock.sizes}'
+        checks, det = scan.verify_spend(tx, tx.serialize().hex(), 0, spk, 100_000, cls, 'segwit')
+        want = {'model', 'consensus', 't_lengths', 'script_hash', 'relay', 'rebuilt', 'arrangements'}
+        test(f'{name} at test lengths: its layout with level null, D read from the script; every check passes',
+             cls and cls['layout'] == name and cls['level'] is None and cls['D'] == [59] * lock.h and set(checks) == want
+             and all(checks[k] is True or (k == 'consensus' and not LIBRARY) for k in want) and scan.all_ok(checks)
+             and det['arrangements'] == lock.left and det['cutoff'] == lock.cutoff and det['forgery_bits_spend'] is not None,
+             f"{checks}; {det.get('arrangements')} arrangements, the cap is {det.get('cutoff')}")
+        bad = Tx(2, tx.locktime); bad.inputs = tx.inputs; bad.outputs = [(98_999, tx.outputs[0][1])]
+        bc, _ = scan.verify_spend(bad, bad.serialize().hex(), 0, spk, 100_000, cls, 'segwit')
+        test('  the same spend paying one satoshi less: the model and the consensus library refuse it',
+             bc['model'] is False and bc['consensus'] is not True and not scan.all_ok(bc), f"model {bc['model']}, consensus {bc['consensus']}")
+        w = list(wit); w[1], w[2] = w[2], w[1]
+        t2 = Tx(2, tx.locktime); t2.inputs.append(Input(fund.txid(), 0, tx.inputs[0].sequence, witness=w)); t2.outputs = tx.outputs
+        bc, _ = scan.verify_spend(t2, t2.serialize().hex(), 0, spk, 100_000, cls, 'segwit')
+        test('  two groups\' tags exchanged: refused, and the entry is not ok', bc['model'] is False and bc['consensus'] is not True and not scan.all_ok(bc))
+    # a spend the script accepts that leaves more than the cap: found by the plain search, without the lock's own filter
+    lock = p2wsh_tags.TagLock.level(80, test=True); spk = scan.p2wsh_spk(lock.script); cls = cat.classify(lock.script, 'segwit')
+    over = None
+    for k in range(40):                                   # another outpoint each time: another search
+        if over: break
+        tx = Tx(2, 0); tx.inputs.append(Input('22' * 32, k, 0xfffffffd)); tx.outputs = [(99_000, b'\x00\x14' + bytes(20))]
+        lock.cutoff = 10 ** 6
+        try:
+            sol, _ = lock.search(tx, 100_000); wit = lock.witness(tx, 100_000, sol)
+        finally:
+            lock.cutoff = 1
+        if lock.left > 1: over = (tx, wit)
+    if over is None:
+        skip('a spend over the cap', 'none found in 40 searches')
+    else:
+        tx, wit = over; tx.inputs[0].witness = wit
+        checks, det = scan.verify_spend(tx, tx.serialize().hex(), 0, spk, 100_000, cls, 'segwit')
+        test('a spend the script accepts that leaves more than the cap of 1: the model accepts it, the arrangements check is false, the entry is not ok',
+             checks['model'] is True and checks['arrangements'] is False and det['arrangements'] == 2 and not scan.all_ok(checks),
+             f"{checks}; {det.get('arrangements')} counted (to the cap + 1)")
 
 
 def old_levels():
@@ -276,7 +336,7 @@ def fake_chain(cat):
 
 # ---------------------------------------------------------------- 3. regtest
 def regtest():
-    print('On regtest: a SegWit lock with pins at level 64\'s real lengths, one of 88 commitments and 6 pins, a Legacy lock at D = 58; scanned over RPC')
+    print('On regtest: a SegWit lock with tags and one with pins at level 64\'s real lengths, one of 88 commitments and 6 pins, a Legacy lock at D = 58; scanned over RPC')
     if not os.environ.get('BITCOIN_BIN'):
         skip('regtest end to end', 'BITCOIN_BIN not set'); return
     from qsb2 import cli, solver as sv
@@ -315,6 +375,15 @@ def regtest():
         etx = cli.p2wsh_build_spend(p8, 'regtest', f'{eid}:{ev}', efund.outputs[ev][0], node.call('getnewaddress'), 2_000, log=log)
         node.call('sendrawtransaction', etx.serialize().hex())
         node.call('generatetoaddress', 1, node.addr)
+        # SegWit with tags over groups, the lock a new vault gets, at level 64's real lengths: relayed and mined
+        tl = p2wsh_tags.TagLock.level(64)
+        tid = node.call('sendtoaddress', p2wsh_address('regtest', tl.script), 0.001)
+        tfund = parse_tx(bytes.fromhex(node.call('gettransaction', tid)['hex']))
+        tv = next(i for i, (v, spk) in enumerate(tfund.outputs) if spk == scan.p2wsh_spk(tl.script))
+        node.call('generatetoaddress', 1, node.addr)
+        ttx = cli.p2wsh_build_spend(tl, 'regtest', f'{tid}:{tv}', tfund.outputs[tv][0], node.call('getnewaddress'), 2_000, log=log)
+        node.call('sendrawtransaction', ttx.serialize().hex())
+        node.call('generatetoaddress', 1, node.addr)
         # SegWit with pins, level 64's real lengths: relayed through the mempool
         pl = p2wsh_pins.PinLock.level(64)
         sid = node.call('sendtoaddress', p2wsh_address('regtest', pl.script), 0.001)
@@ -348,14 +417,20 @@ def regtest():
              es and es['layout'] == 'p2wsh-pins-88' and es['D'] == [59] * 8 and es['ok']
              and all(v is True or (k == 'consensus' and not LIBRARY) for k, v in es['checks'].items()) and 'arrangements' in es['checks'],
              es and f"{es['layout']}, level {es['level']}, D {es['D']}, {es['checks']}")
-        test('  nothing else on the chain', len(d['entries']) == 6 and d['mempool'] == [], f"{len(d['entries'])} entries")
+        ts = by.get((ttx.txid(), 'spend'))
+        test('the SegWit spend with tags over groups: its layout, level 64, every check true, one arrangement left',
+             ts and ts['layout'] == 'p2wsh-tags-422' and ts['level'] == 64 and ts['ok']
+             and all(v is True or (k == 'consensus' and not LIBRARY) for k, v in ts['checks'].items())
+             and ts['details']['arrangements'] == 1 and ts['details']['cutoff'] == 1,
+             ts and f"{ts['layout']}, level {ts['level']}, {ts['checks']}")
+        test('  nothing else on the chain', len(d['entries']) == 8 and d['mempool'] == [], f"{len(d['entries'])} entries")
         # a reorg of the block with the SegWit spend: an empty block in its place
         node.call('invalidateblock', sblock)
         node.call('generateblock', node.addr, [])
         ok, d = run_scan('--mempool')
         test('reorg: the block with the spend replaced by an empty one; the spend and its funding are gone from the chain, '
              'and the spend is back in the mempool', ok and not any(e['txid'] in (stx.txid(), sid) for e in d['entries'])
-             and len(d['entries']) == 4 and any(e['txid'] == stx.txid() for e in d['mempool'])
+             and len(d['entries']) == 6 and any(e['txid'] == stx.txid() for e in d['mempool'])
              and d['tip']['hash'] == node.call('getbestblockhash'))
         node.call('generatetoaddress', 1, node.addr)
         ok, d = run_scan()
@@ -660,7 +735,7 @@ def builder_tab():
 
 def main():
     cat = scan.Catalogue()
-    from_hex(cat); old_levels(); false_positives(cat); fake_chain(cat); esplora_chain(cat); unusual(cat); builder_tab()
+    from_hex(cat); tag_locks(cat); old_levels(); false_positives(cat); fake_chain(cat); esplora_chain(cat); unusual(cat); builder_tab()
     if '--no-regtest' not in sys.argv: regtest()
     print(f'\n{len(FAILED)} failed, {len(SKIPPED)} skipped' + ('' if LIBRARY else '; verifier/ not built: the consensus check was not run'))
     return 1 if FAILED else 0

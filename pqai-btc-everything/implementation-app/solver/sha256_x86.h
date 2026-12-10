@@ -55,14 +55,37 @@ static inline void qsb_sha_unpack(__m128i abef, __m128i cdgh, uint32_t out[8]) {
     _mm_storeu_si128((__m128i *)(out + 4), _mm_alignr_epi8(dchg, feba, 8));
 }
 
-/* The rounds from quad q0 on, the schedule made from the block's 16 words m. */
-static inline void qsb_sha_rounds(__m128i *abef, __m128i *cdgh, const uint32_t *m, int q0) {
-    __m128i w[4] = {_mm_loadu_si128((const __m128i *)m), _mm_loadu_si128((const __m128i *)(m + 4)),
-                    _mm_loadu_si128((const __m128i *)(m + 8)), _mm_loadu_si128((const __m128i *)(m + 12))};
-    for (int q = 0; q < 16; q++) {
-        if (q >= q0) QSB_SHA_QUAD_KW(*abef, *cdgh, _mm_add_epi32(w[q & 3], _mm_loadu_si128((const __m128i *)(K256 + 4 * q))));
-        if (q < 12) w[q & 3] = QSB_SHA_SCHED(w[q & 3], w[(q + 1) & 3], w[(q + 2) & 3], w[(q + 3) & 3]);
-    }
+/* Rounds 4q to 4q + 3 from the schedule's group w, W[4q..4q+3]. */
+#define QSB_SHA_QUAD_W(q, w) \
+    QSB_SHA_QUAD_KW(abef, cdgh, _mm_add_epi32((w), _mm_loadu_si128((const __m128i *)(K256 + 4 * (q)))))
+/* Quad q from the group wa, which then becomes the group 16 words on. */
+#define QSB_SHA_QUAD_NEXT(q, wa, wb, wc, wd) do {                           \
+        QSB_SHA_QUAD_W(q, wa);                                              \
+        (wa) = QSB_SHA_SCHED((wa), (wb), (wc), (wd));                       \
+    } while (0)
+/* The same for a quad below 4: its rounds only from quad q0 on, the schedule always. */
+#define QSB_SHA_QUAD_FROM(q, wa, wb, wc, wd) do {                           \
+        if ((q) >= q0) QSB_SHA_QUAD_W(q, wa);                               \
+        (wa) = QSB_SHA_SCHED((wa), (wb), (wc), (wd));                       \
+    } while (0)
+
+/* The rounds from quad q0 on, the schedule made from the block's 16 words m. q0 is 4 at most, since skip is below 16:
+ * quads 0 to 3 test it and the twelve after them do not. The 16 quads are written out, with the schedule's four
+ * groups in w0 to w3. As a loop over the quads with the groups in an array, g++ -O2 kept the loop, the array in
+ * memory and the test of q0 in every turn, and only -O3 unrolled it. Always inlined, so that the tests go where q0 is
+ * a constant. */
+static inline __attribute__((always_inline)) void qsb_sha_rounds(__m128i *abef_, __m128i *cdgh_, const uint32_t *m, int q0) {
+    __m128i abef = *abef_, cdgh = *cdgh_;
+    __m128i w0 = _mm_loadu_si128((const __m128i *)m), w1 = _mm_loadu_si128((const __m128i *)(m + 4)),
+            w2 = _mm_loadu_si128((const __m128i *)(m + 8)), w3 = _mm_loadu_si128((const __m128i *)(m + 12));
+    QSB_SHA_QUAD_FROM(0, w0, w1, w2, w3); QSB_SHA_QUAD_FROM(1, w1, w2, w3, w0);
+    QSB_SHA_QUAD_FROM(2, w2, w3, w0, w1); QSB_SHA_QUAD_FROM(3, w3, w0, w1, w2);
+    QSB_SHA_QUAD_NEXT(4, w0, w1, w2, w3); QSB_SHA_QUAD_NEXT(5, w1, w2, w3, w0);
+    QSB_SHA_QUAD_NEXT(6, w2, w3, w0, w1); QSB_SHA_QUAD_NEXT(7, w3, w0, w1, w2);
+    QSB_SHA_QUAD_NEXT(8, w0, w1, w2, w3); QSB_SHA_QUAD_NEXT(9, w1, w2, w3, w0);
+    QSB_SHA_QUAD_NEXT(10, w2, w3, w0, w1); QSB_SHA_QUAD_NEXT(11, w3, w0, w1, w2);
+    QSB_SHA_QUAD_W(12, w0); QSB_SHA_QUAD_W(13, w1); QSB_SHA_QUAD_W(14, w2); QSB_SHA_QUAD_W(15, w3);
+    *abef_ = abef; *cdgh_ = cdgh;
 }
 
 __device__ void sha256_compress(uint32_t s[8], const uint32_t *m) {
@@ -83,9 +106,10 @@ __device__ void sha256_compress_from(uint32_t out[8], const uint32_t s[8], const
         uint32_t t2 = (ROR32(a, 2) ^ ROR32(a, 13) ^ ROR32(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
         h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
     }
-    uint32_t w8[8] = {a, b, c, d, e, f, g, h};
-    __m128i abef, cdgh, abef0, cdgh0;
-    qsb_sha_pack(w8, &abef, &cdgh);
+    /* ABEF and CDGH straight from the eight registers. Through an array, qsb_sha_pack would load as two vectors what
+     * was stored a moment ago as eight words, and such a load waits until the stores have left the store buffer. */
+    __m128i abef = _mm_set_epi32((int)a, (int)b, (int)e, (int)f), cdgh = _mm_set_epi32((int)c, (int)d, (int)g, (int)h);
+    __m128i abef0, cdgh0;
     qsb_sha_pack(s, &abef0, &cdgh0);
     qsb_sha_rounds(&abef, &cdgh, m, q0);
     qsb_sha_unpack(_mm_add_epi32(abef, abef0), _mm_add_epi32(cdgh, cdgh0), out);

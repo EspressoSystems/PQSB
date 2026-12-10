@@ -1,0 +1,13 @@
+# Secrets of real locks, wherever a vault folder is put in this checkout: never commit them.
+# Each implementation's own .gitignore repeats these, for a copy of that folder alone.
+LOCK.json
+DEPOSIT.key.json
+*.lock.json
+lock*.json
+*.key.json
+key.json
+KEY.json
+.pqsb-*
+*.qsbjob
+*.jobs/
+*.signing.lock

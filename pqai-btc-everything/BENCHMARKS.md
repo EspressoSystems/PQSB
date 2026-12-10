@@ -1,7 +1,11 @@
 # Benchmarks of the legacy lock with four components, against the paper's figures
 
 2 December 2026. Marks: **[measured]** ran on the named machine; **[estimate]** is the expected tries at measured
-rates; **[paper]** is the paper's own figure, a projection from assumed rates.
+rates; **[paper]** is the paper's own figure.
+
+Updated 7 December 2026: "Against the paper's figures" and the SegWit sections compare with the paper as it now is
+(`Paper/introspection-pqsb.tex`). That paper takes its rates and its measured spends from this archive, and its
+SegWit lock is the lock with tags. The version of 2 December projected RTX 4090 times from assumed rates.
 
 ## What is in this archive
 
@@ -12,6 +16,8 @@ rates; **[paper]** is the paper's own figure, a projection from assumed rates.
 | `benchmarks/rtx5090.md` | the RTX 5090 rates and 36 spends, from `implementation-cuda/docs/legacy.md` |
 | `benchmarks/macbook-m3-metal.md` | the M3 Python rates, and the M3 GPU rates and 8 spends of the earlier Metal build (`implementation-metal/`), as the MacBook session wrote it |
 | `benchmarks/macbook-m3-metal-main.md` | the M3 GPU figures of the Metal builds in `implementation-app/`: legacy rates, 5 spends at level 124 and 1 at 132, 10 SegWit spends at levels 64 and 68 of the lock without pins, and 7 at level 80 of the lock with pins; the earlier spends rescaled to the faster build. These are the M3 GPU figures used below and in the paper |
+| `benchmarks/rtx5090-segwit-tags.md` | the RTX 5090 on the SegWit lock with tags: seven runs of `p2wsh rate` at level 80, rates only |
+| `benchmarks/macbook-m3-hybrid.md` | the M3 with the ARM build's SHA-256 rounds written out, the GPU and CPU builds at once (`--hybrid`), and the SegWit lock with tags: rates, and 6 spends of that lock at level 80 on regtest |
 | `benchmarks/extrapolation.txt` | every setting of the paper built here, with its time at each machine's measured rates |
 
 Both snapshots start from `implementation-main/`. They were written at the same time and each adds its own
@@ -61,23 +67,43 @@ build before and the build after side by side. Tries a second **[measured]**:
 The M3's subset rate is unchanged, but a subset search now stops sooner after its hit (at level 92, 0.39 s against
 1.6 s). Outside the solver, a Legacy spend at level 92 now takes 0.16 s of host work where it took 0.84 s.
 
-Expected time to sign at these rates **[estimate]**, as the builder (`qsb2/estimates.py`) and the README give them:
+**Since then, on the SegWit lock the tools now make** (the lock with tags over groups,
+`implementation-app/docs/tags.md`), at level 80. Tries a second **[measured]**:
 
-| setting | RTX 5090 | M3 GPU | 4 x86 cores |
-|---|---|---|---|
-| SegWit 72 | under a second | under a second | under a second |
-| SegWit 80 | under a second | 73 s | 88 s |
-| SegWit 87 | 59 s | 77 min | 94 min |
-| SegWit 88 | 4 min | 5.2 hours | 6.3 hours |
-| SegWit 95 | 4.2 hours | 14 days | 17 days |
-| Legacy 124 | under a second | 24 s | 41 s |
-| Legacy 132 | 9 s | 12 min | 20 min |
-| Legacy 140 | 14 min | 17 hours | 28 hours |
+| machine, build | lock with pins | lock with tags |
+|---|---|---|
+| RTX 5090, CUDA (`search`) | 3.83 billion, on the build before the optimisations | 5.40 billion: the average of five runs of about 20 s in a row, 5.31 to 5.49 billion (`benchmarks/rtx5090-segwit-tags.md`) |
+| M3 GPU, Metal (`search_metal`) | 54.4 million | 57.1 million |
+| M3, 8 CPU cores, the ARM build with the SHA-256 instructions (`search_armsha_cpu`) | 69.5 million | 85.0 million |
+| M3, both builds at once (`--hybrid`) | 120.3 million | 141.4 million |
 
-SegWit is the lock with pins (`implementation-app/docs/pins.md`), at the rates measured for the lock without pins; on
-the M3 the lock with pins measured 51.6 million, the same. On the optimised builds, two SegWit spends at level 80 ran on
-the M3's GPU, 77.9 and 75.4 s in the solver, and the lowest levels ran on four x86 cores here (SegWit 64, Legacy 92,
-regtest).
+The M3 rows are from `benchmarks/macbook-m3-hybrid.md` (sections 3 and 6). The RTX 5090 runs were rates only, in
+WSL 2: no spend of the lock with tags has run on that card. The ARM build did 16 to 18 million on the
+lock without pins before the CPU builds were optimised and its rounds written out. The four x86 cores have not been
+measured on the lock with tags.
+
+Expected time to sign **[estimate]**, as the builder (`qsb2/estimates.py`) and the README give them: SegWit at the
+rates of the lock with tags above, Legacy at the rates of the first table.
+
+| setting | RTX 5090 | M3 GPU | M3 CPU build | 4 x86 cores |
+|---|---|---|---|---|
+| SegWit 72 | under a second | under a second | under a second | under a second |
+| SegWit 80 | under a second | 3 s | 2 s | 4 s |
+| SegWit 87 | 6 s | 10 min | 7 min | 14 min |
+| SegWit 88 | 9 s | 14 min | 9 min | 19 min |
+| SegWit 95 | 27 min | 43 hours | 29 hours | 58 hours |
+| Legacy 124 | under a second | 24 s | not taken | 41 s |
+| Legacy 132 | 9 s | 12 min | not taken | 20 min |
+| Legacy 140 | 14 min | 17 hours | not taken | 28 hours |
+
+SegWit is the lock with tags; the x86 column takes 42.1 million, measured on an earlier lock. The builder takes the
+same rates for a vault of the earlier lock with pins (`implementation-app/docs/pins.md`), whose level 80 expects
+2^31.79 tries: 65 s on the M3's GPU at 57.1 million, and 68 s at the 54.4 million that lock measured. For Legacy on
+the M3's CPU the builder still takes the Python search's rates (4 min at level 124); `search_armsha_cpu` has since
+done 52.7 million nonce tries a second and about 10 million subset tries (`macbook-m3-hybrid.md`, section 2b). On the
+optimised builds, two spends of the lock with pins at level 80 ran on the M3's GPU, 77.9 and 75.4 s in the solver;
+six spends of the lock with tags at level 80 ran on the M3, a second or two each; and the lowest levels ran on four
+x86 cores here (SegWit 64, Legacy 92, regtest).
 
 **The earlier M3 spends at the faster build [estimate].** Each component's time in the solver divided by its ratio of
 the two rates (`benchmarks/macbook-m3-metal-main.md` has each run):
@@ -94,25 +120,30 @@ The tables below keep the rates of the builds before, which the measured spends 
 ## Against the paper's figures
 
 **The counts.** Every setting the paper lists was built here from the model of the stack. Bytes, operations, expected
-signing trials and forgery work equal the paper's in every row below and in Table 1; the SegWit points too, those of
-the lock with pins (64.093, 72.093, 80.093, 88.093 and 96.093 bits).
+signing trials and forgery work equal the paper's in every row below, in its Table 2 and in the table of its
+Appendix E; the SegWit points too, those of the lock with tags (64.00, 72.00, 80.00, 88.00 and 96.00 bits; next
+section).
 
-**The times.** The paper projects RTX 4090 times from assumed rates: 1.04 billion transaction candidates a second, two
-hashes a nonce try, and subset tries between 0.19 and 0.75 billion a second. The columns here use the rates measured
-for this lock on each machine; the M3 GPU column, those of the Metal build in `implementation-app/`.
+**The times.** The paper's times are the expected tries over rates measured here on the RTX 5090, and where a
+setting was spent, the mean of those spends. Its rates are those of the optimised build: 4.34 billion nonce tries a
+second, and 624, 580 and 582 million subset tries ("After the solver optimisations" above). The RTX 5090 estimates of this
+table are at the rates of the build before, 3.77 billion and about 0.5 billion, which is why they are 15 to 18%
+above the paper's. The M3 GPU column is at the rates of the Metal build in `implementation-app/` before its
+optimisation; the paper gives no M3 time but the mean of the five spends at level 124 and, for level 132, about 12
+minutes expected at the faster build's rates.
 
-| setting | script | expected trials | paper, RTX 4090 [paper] | RTX 5090 | M3 GPU, Metal | M3 CPU, Python |
+| setting | script | expected trials | paper, RTX 5090 [paper] | RTX 5090 | M3 GPU, Metal | M3 CPU, Python |
 |---|---|---|---|---|---|---|
-| 92 | 9,987 bytes | 2^19.80 | figure point | under a second [estimate] | under a second [estimate] | under a second [estimate] |
-| 100 | 9,987 bytes | 2^26.11 | figure point | under a second [estimate] | 2 s [estimate] | 33 s [estimate] |
-| 108 | 9,987 bytes | 2^27.25 | figure point | under a second [estimate] | 8 s [estimate] | 76 s [estimate] |
-| 116 | 9,987 bytes | 2^28.05 | figure point | under a second [estimate] | 15 s [estimate] | 2 min [estimate] |
-| **124**, K = 206 | 9,987 bytes | 2^28.71 | 0.7 to 1.7 s | **0.76 s mean of 30, and 3 more [measured]**; 0.53 s [estimate] | **16.7 s mean of 5 [measured]**; 26 s [estimate] | 4 min [estimate] |
-| 124, K = 157 | 6,998 bytes | 2^34.32 | 39 to 55 s | 12 s [estimate] | 14 min [estimate] | 2.8 hours [estimate] |
-| 124, K = 110 | 4,992 bytes | 2^42.40 | 3.1 to 3.3 hours | 31 min [estimate] | 51 hours [estimate] | 31 days [estimate] |
-| **132** | 10,000 bytes | 2^35.15 | 73 to 75 s | **7.6, 10.7, 19.5 s [measured]**; 11 s [estimate] | **43.6 s, 1 spend, a lucky draw [measured]**; 19 min [estimate] | 4.9 hours [estimate] |
-| 132, alternative (3, 4, 5) | 10,000 bytes | 2^34.87 | 53 to 101 s | 32 s [estimate] | 27 min [estimate] | 4.4 hours [estimate] |
-| 140 (3, 4, 5) | 9,995 bytes | 2^41.27 | 84 to 95 min | 16 min [estimate] | 24.7 hours [estimate] | 14 days [estimate] |
+| 92 | 9,987 bytes | 2^19.80 | figure point, 1.1 ms | under a second [estimate] | under a second [estimate] | under a second [estimate] |
+| 100 | 9,987 bytes | 2^26.11 | figure point, 18 ms | under a second [estimate] | 2 s [estimate] | 33 s [estimate] |
+| 108 | 9,987 bytes | 2^27.25 | figure point, 0.12 s | under a second [estimate] | 8 s [estimate] | 76 s [estimate] |
+| 116 | 9,987 bytes | 2^28.05 | figure point, 0.26 s | under a second [estimate] | 15 s [estimate] | 2 min [estimate] |
+| **124**, K = 206 | 9,987 bytes | 2^28.71 | 0.76 s, the mean of the 30 spends here; 0.45 s expected | **0.76 s mean of 30, and 3 more [measured]**; 0.53 s [estimate] | **16.7 s mean of 5 [measured]**; 26 s [estimate] | 4 min [estimate] |
+| 124, K = 157 | 6,998 bytes | 2^34.32 | 10.4 s expected | 12 s [estimate] | 14 min [estimate] | 2.8 hours [estimate] |
+| 124, K = 110 | 4,992 bytes | 2^42.40 | 27 min expected | 31 min [estimate] | 51 hours [estimate] | 31 days [estimate] |
+| **132** | 10,000 bytes | 2^35.15 | 12.6 s, the mean of the 3 spends here; 9.4 s expected | **7.6, 10.7, 19.5 s [measured]**; 11 s [estimate] | **43.6 s, 1 spend, a lucky draw [measured]**; 19 min [estimate] | 4.9 hours [estimate] |
+| 132, alternative (3, 4, 5) | 10,000 bytes | 2^34.87 | 27.5 s expected | 32 s [estimate] | 27 min [estimate] | 4.4 hours [estimate] |
+| 140 (3, 4, 5) | 9,995 bytes | 2^41.27 | 14.1 min expected | 16 min [estimate] | 24.7 hours [estimate] | 14 days [estimate] |
 
 The measured spends agree with the estimates: at level 124 thirty spends took 2^28.78 tries on average against 2^28.71
 expected, and the three at level 132 took 2^34.80 to 2^36.16 against 2^35.15. On the M3 GPU the five spends took 2^28.05
@@ -120,27 +151,49 @@ on average: all five under the expected 2^28.71, about a one-in-ten chance, so t
 the expected 26 s. A few spends say little about a mean,
 and a single search scatters widely.
 
-**Why the RTX 5090 beats the paper's projection by 5 to 7 times.** The card is faster than an RTX 4090, but most of
-the gain is in the nonce search: a nonce try hashes only the last block of each of its two preimages, at 3.77 billion
-a second here, where the paper assumes about 0.52 billion. The subset tries, 0.50 billion a second, fall inside the
-paper's assumed range. So the gain is largest where the nonce search dominates: levels 132 and 140, and the smaller
-scripts.
+**The paper's version of 2 December** projected RTX 4090 times from assumed rates (1.04 billion transaction
+candidates a second, about 0.52 billion nonce tries): 0.7 to 1.7 s at level 124, 73 to 75 s at 132 and 84 to 95 min
+at 140. The RTX 5090 beat those by 5 to 7 times, mostly in the nonce search, where a try hashes only the last block
+of each of its two preimages. `benchmarks/extrapolation.txt` keeps that comparison as it was written.
+
+## SegWit, the lock with tags
+
+The lock the tools now make and the paper's PQSB-segwit (its Table 1): 113 commitments, 8 positions, 3 tags, one
+2,686-byte script of 201 operations at every level below, a spend of about 1,180 vB (1,222 with the paper's nonce
+output).
+
+| forgery bits | lengths | cap | trials | paper [paper] | RTX 5090 at 5.40 billion a second | M3, both builds at once, 141.4 million a second | M3 GPU, Metal, 57.1 million a second |
+|---|---|---|---|---|---|---|---|
+| 64.00 | 58, 7 × 59 | 1 | 2^11.46 | figure point | under a second [estimate] | under a second [estimate] | under a second [estimate] |
+| 72.00 | 57, 7 × 59 | 1 | 2^19.46 | figure point | under a second [estimate] | under a second [estimate] | under a second [estimate] |
+| **80.00** | 56, 7 × 59 | 1 | 2^27.46 | 0.03 s and 1.3 s | 0.03 s [estimate] | 1.3 s [estimate]; **regtest: 3 spends, 1 to 2 s of search [measured]** | 3.2 s [estimate]; **regtest: 3 spends, 1 to 3 s [measured]** |
+| 88.00 | 55, 7 × 59 | 1 | 2^35.46 | 8.8 s and 5.6 min | 8.8 s [estimate] | 5.6 min [estimate] | 14 min [estimate] |
+| 95.00 | 54, 7 × 59 | 2 | 2^42.99 | 27 min and 17 h | 27 min [estimate] | 17 hours [estimate] | 43 hours [estimate] |
+| 96.00 | 54, 7 × 59 | 1 | 2^43.46 | 37 min and 24 h | 37 min [estimate] | 24 hours [estimate] | 59 hours [estimate] |
+
+The paper's two times are its RTX 5090 and its M3 laptop column, and they are these estimates: it takes the rates
+measured here. The RTX 5090 rate is the mean of five runs of about 20 s at level 80's lengths, rates only
+(`benchmarks/rtx5090-segwit-tags.md`); the M3 rates and the six spends are in `benchmarks/macbook-m3-hybrid.md`,
+section 6. No spend has run on the RTX 5090, and none at the real lengths of 88 bits or more. The paper's row at 95
+bits is the same script with a cap of 2; the tools' level 95 is a sibling schedule (`AlBllCllllf 224`) with the same
+tries. 96 bits is a row of the paper and not a level of the tools. Levels 77, 79, 85, 87 and 93 of the tools are not in the paper
+(`implementation-app/docs/tags.md`).
 
 ## SegWit, the P2WSH lock with pins
 
 | forgery bits | lengths | trials | paper [paper] | RTX 5090 at 3.83 billion a second | M3 GPU, Metal, the faster build, 51.6 million a second |
 |---|---|---|---|---|---|
-| 64.09 | 58, 8 × 59 | 2^15.79 | figure point | under a second [estimate]; **regtest, 4 x86 cores: in the tests [measured]** | under a second [estimate] |
-| 72.09 | 57, 8 × 59 | 2^23.79 | figure point | under a second [estimate] | under a second [estimate] |
-| **80.09** | 56, 8 × 59 | 2^31.79 | 0.30 s mean of 5, about 1.0 s expected | 1.0 s [estimate]; **regtest: 10 spends, 0.09 to 2.21 s [measured]** | 72 s [estimate]; **regtest: 77.9 and 75.4 s, and 5 on the build before [measured]** |
+| 64.09 | 58, 8 × 59 | 2^15.79 | no longer in the paper | under a second [estimate]; **regtest, 4 x86 cores: in the tests [measured]** | under a second [estimate] |
+| 72.09 | 57, 8 × 59 | 2^23.79 | no longer in the paper | under a second [estimate] | under a second [estimate] |
+| **80.09** | 56, 8 × 59 | 2^31.79 | no longer in the paper | 1.0 s [estimate]; **regtest: 10 spends, 0.09 to 2.21 s [measured]** | 72 s [estimate]; **regtest: 77.9 and 75.4 s, and 5 on the build before [measured]** |
 | 87.00 | 55, 7 × 59; 8 positions, 88 commitments, 6 pins | 2^37.79 | not in the paper | 62 s [estimate]; **regtest at test lengths: in the tests [measured]** | 77 min [estimate] |
-| 88.09 | 55, 8 × 59 | 2^39.79 | figure point | 4.1 min [estimate]; **regtest: 168.0 s; mainnet: block 978,542, 147 s [measured]** | 5.1 hours [estimate] |
+| 88.09 | 55, 8 × 59 | 2^39.79 | no longer in the paper | 4.1 min [estimate]; **regtest: 168.0 s; mainnet: block 978,542, 147 s [measured]** | 5.1 hours [estimate] |
 | 95.00 | 55, 58, 6 × 59; 8 positions, 88 commitments, 6 pins | 2^45.79 | not in the paper | 4.4 hours [estimate] | 14 days [estimate] |
-| 96.09 | 55, 58, 7 × 59 | 2^47.79 | figure point | 17.7 hours [estimate] | 55 days [estimate] |
+| 96.09 | 55, 58, 7 × 59 | 2^47.79 | no longer in the paper | 17.7 hours [estimate] | 55 days [estimate] |
 
 Every level but 87 and 95: 79 commitments, 9 positions, 4 pinned, a 1,985-byte script of 201 operations, a spend of
-1,060 vB; 87 and 95 have a 2,176-byte script and a spend of about 1,076 vB. Level 96 is the paper's figure point and
-no longer a level of the tools. The
+1,060 vB; 87 and 95 have a 2,176-byte script and a spend of about 1,076 vB. Level 96 was a figure point of the paper's
+version of 2 December and is no longer a level of the tools. The
 3.83 billion is measured over a fixed 2^35 tries at level 80's lengths, on the CUDA build from before the
 optimisations (the optimised build did 4.05 billion on the lock without pins). The level 88 mainnet spend is
 `fa160ab0659890d7d6945f63fd84448b074f1592d476b4fed931254778cd57b4`; its two transactions are in
@@ -182,6 +235,8 @@ The expected time is sum over the four components of Q_i / R_i:
   faster build, and 10 short spends of the lock without pins.
 * The M3 GPU figures are from the Metal build in `implementation-app/`. The earlier build's report (`implementation-metal/`) lists its fastest four of
   eight spends; those figures used their own job format and are kept apart.
+* The lock with tags: six spends at level 80 on the M3, a second or two each, which show that it works and not how
+  fast; on the RTX 5090, rates only.
 * Estimates of this kind have been within a factor of two of runs so far; treat the unmeasured rows that way.
 * The CUDA and Metal snapshots were never merged as they are. In `implementation-app/` both GPU builds take their jobs
   from one writer, `qsb2/legacy_four_solver.py`.

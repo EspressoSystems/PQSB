@@ -123,7 +123,7 @@ def measure(mode):
     if mode == 'segwit':
         code, out = run(args)
         got = [float(m.group(1).replace(',', '')) for m in map(A.P2WSH_RATE_LINE.match, out) if m]
-        if code == 0 and got: A.MEASURED[mode] = dict(rates=got[0], build=os.path.basename(s))
+        if code == 0 and got: A.MEASURED[mode] = dict(rates=got[0], build=A.measured_build(out, os.path.basename(s)))
     else:
         code, out = run(args)
         got = {m.group(1): float((m.group(3) or m.group(2)).replace(',', '')) for m in map(A.RATE_LINE.match, out) if m}
@@ -139,7 +139,7 @@ def pick_level(mode, hw):
     say('  most 2^-level a try. A higher level takes more tries to sign.')
     t = A.estimates_table(mode)
     _, src = A.rates_of(hw, mode)
-    ref = [k for k in ('rtx5090', 'm3-gpu') if k != hw]
+    ref = [k for k in ('rtx5090', 'm3') if k != hw]
     heads = ['level', 'expected tries', 'this machine' if hw == 'auto' else estimates.HARDWARE[hw]['name']] + [estimates.HARDWARE[k]['name'] for k in ref]
     table([[f'{r["level"]} bits', f'2^{r["log2_tries"]:.2f}', r['when'][hw] or '?'] + [r['when'][k] for k in ref]
            for r in t['rows']], heads)
@@ -281,7 +281,7 @@ def spend(mode, level, hw):
     if read('spend'): return sent(mode, False)
     r, src = A.rates_of(hw, mode)
     if r is not None:
-        t = estimates.when(estimates.seconds(mode, A.lock_of(mode, level), r))
+        t = estimates.when(estimates.seconds(mode, A.lock_of(mode, level, A.earlier_open()), r))
         say(f'  The search takes {"" if t.startswith("under") else "about "}{t} on average: it can finish much sooner or take much longer.')
     address = A.pay_to                                       # an address of the vault's network, whose script sets the size
 
@@ -431,7 +431,7 @@ def pick_vault():
         if hidden: say(f'\n{hidden} vault{"s" if hidden > 1 else ""} in {A.STATE["home"]}, none of them shown: starting a new vault.')
         return None
     say(f'\nYour vaults, in {A.STATE["home"]}' + (f' ({hidden} more hidden by --show or --hide-spent)' if hidden else '') + ':')
-    rows = [[str(i), '(vaults folder)' if v['name'] == '.' else v['name'], f"{NAMES[v['mode']]}, {v['level']} bits, {NET[v['network']]}",
+    rows = [[str(i), '(vaults folder)' if v['name'] == '.' else v['name'], f"{NAMES[v['mode']]}, {v['level']} bits, {NET[v['network']]}" + (', earlier lock' if v.get('lock') in ('pins', 'plain') else ''),
              f"{v['sats']:,} sats" if v['sats'] else '', v['status']] for i, v in enumerate(vs, 1)]
     w = [max(len(r[c]) for r in rows) for c in range(5)]
     for r in rows:
@@ -458,6 +458,9 @@ def wizard(folder=None, network=None):
         if problem: raise ValueError(f'{folder}: {problem}')
         A.STATE.update(folder=folder, mode=mode, level=level, network=stored_net)
         say(f'\n{A.STATE["folder"]}: {NAMES[mode]} at level {level}, on {NET[A.STATE["network"]]}.')
+        if A.lock_kind(folder) in ('pins', 'plain'):
+            say(f'  This vault holds SegWit PQSB\'s {A.LOCK_WORDS[A.lock_kind(folder)][4:]}. It is funded and spent as before, and the')
+            say('  times shown are that lock\'s. A new vault gets the lock with tags, which takes fewer tries to sign.')
         hw = 'auto'
     else:
         mode = pick_mode(); A.STATE['mode'] = mode

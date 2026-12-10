@@ -1,6 +1,15 @@
 # secrets of real locks: never commit them
 *.lock.json
 lock*.json
+# the names the builder and the command line write (tools/pqsb_app.py, tools/pqsb_cli.py): a .gitignore is
+# case-sensitive on Linux, so LOCK.json is not lock*.json there
+LOCK.json
+DEPOSIT.key.json
+*.key.json
+key.json
+KEY.json
+# a secrets file while it is written, before it is renamed into place
+.pqsb-*
 *.spend.hex
 *.spend.hex.new
 *.json.busy
@@ -22,3 +31,6 @@ explorer/.index-*.json
 
 *.signing.lock
 *.jobs/
+# the count of research/tagfirst, built with g++
+research/tagfirst/count
+research/tagfirst/levels/screen.tsv

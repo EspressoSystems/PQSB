@@ -21,16 +21,17 @@ How a script is classified. A script's shape is its opcodes, its small pushes, a
 bytes or more (as tests/run.py compares a Legacy script with a fresh lock). It identifies a layout without a secret.
 The one thing a level changes in a layout is the constant of each `OP_SIZE <D> OP_EQUALVERIFY`, T's exact length at
 a position; so the shape is taken with those constants masked, matched against the masked shape of every known
-layout, and the constants read out give D, and D the level. Known layouts: SegWit PQSB with pins
-(p2wsh_pins.LEVELS, and level 96 of earlier releases), the earlier P2WSH lock without pins (its levels in implementation-main/qsb2/p2wsh.py), the first
+layout, and the constants read out give D, and D the level. Known layouts: SegWit PQSB with tags over groups
+(p2wsh_tags.LEVELS, the lock a new vault gets), the earlier SegWit PQSB with pins (p2wsh_pins.LEVELS, and level 96 of
+earlier releases), the P2WSH lock without pins before it (its levels in implementation-main/qsb2/p2wsh.py), the first
 version with 88 commitments and the clamp, Legacy PQSB (legacy_four.LEVELS) and three settings of the paper. A script
 with 20 or more pushes of 20 bytes and OP_CODESEPARATOR and signature-check blocks that matches none is recorded as
 layout "unknown", so that other people's variants show up.
 
 What is checked on a spend: the model of the script (model.run), Bitcoin Core's consensus library (check.py, null where
 verifier/ is not built), for SegWit the witness script against the spent output's program, the script rebuilt from its
-commitments and key, and the relay limits for P2WSH; for the lock with pins, the arrangements a spend leaves a forger;
-and T's length at each position against D.
+commitments and key, and the relay limits for P2WSH; for the locks with tags and with pins, the arrangements a spend
+leaves a forger against the layout's cap; and T's length at each position against D.
 """
 import argparse
 import hashlib
@@ -42,11 +43,11 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-from . import check, legacy_four, model, p2wsh, p2wsh_pins, predicate as pr
+from . import check, legacy_four, model, p2wsh, p2wsh_pins, p2wsh_tags, predicate as pr
 from .esplora import Esplora, DEFAULT_URLS
 from .rpc import RPC, RPCError, CHAINS, sats
 from .script import (OP_SIZE, OP_EQUALVERIFY, OP_CODESEPARATOR, OP_CHECKSIGVERIFY, OP_CHECKMULTISIGVERIFY, parse,
-                     push_value, decode_num, count_ops)
+                     push_value, decode_num, count_ops, hash160)
 from .tx import parse_tx
 
 MAX_T = 73                      # the longest a DER signature, and so T, can be: a length test above it is no level's
@@ -134,7 +135,18 @@ def families():
     """Every known layout, built once: the scripts of SegWit PQSB are built from stand-in commitments and key, those of
     Legacy PQSB from a fresh lock of each setting (milliseconds)."""
     out = []
-    pins = {}                                             # the layouts of the levels: (commitments, positions, pins)
+    tags = {}                                             # the layouts of the lock with tags: (schedule, joins, commitments, cap)
+    for b, (limits, n, sched, sizes, cap) in sorted(p2wsh_tags.LEVELS.items()):
+        tags.setdefault((sched, sizes, n, cap), {})[tuple(limits)] = b
+    assert len({k[:2] for k in tags}) == len(tags), 'a layout of the lock with tags has two caps or two pools'
+    for (sched, sizes, n, cap), lv in tags.items():
+        h = len(next(iter(lv)))
+        out.append(Family(f'p2wsh-tags-{sizes}', 'segwit', 'SegWit PQSB, P2WSH lock with tags over groups',
+                          f'{h} positions, {n} commitments, {len(sizes)} groups (schedule {sched}, joins {sizes}), '
+                          f'at most {cap} arrangement{"s" if cap > 1 else ""} left by a spend',
+                          p2wsh_tags.script_of(_coms(n), _PUB, next(iter(lv)), sched, sizes), lv,
+                          n=n, h=h, k=0, clamp=False, sched=sched, sizes=sizes, cap=cap))
+    pins = {}                                             # the layouts of the lock with pins: (commitments, positions, pins)
     for b, (limits, n, k) in sorted(p2wsh_pins.LEVELS.items()):
         pins.setdefault((n, len(limits), k), {})[tuple(limits)] = b
     for (n, h, k), lv in P2WSH_PINS_EARLIER.items():      # levels of earlier releases, still found on the chain
@@ -215,6 +227,8 @@ def forgery_bits(cls, arrangements=None):
     D = tuple(cls['D'])
     try:
         if f.mode == 'legacy': b = legacy_four.Lock.forgery_bound(SimpleNamespace(D=D))
+        elif getattr(f.p, 'sched', None):
+            b = p2wsh_tags.TagLock.forgery_bound(SimpleNamespace(D=D, h=f.p.h, cutoff=f.p.cap), arrangements)
         elif f.p.k: b = p2wsh_pins.PinLock.forgery_bound(SimpleNamespace(D=D, h=f.p.h, cutoff=math.factorial(f.p.h - f.p.k)), arrangements)
         else: b = p2wsh.Lock.forgery_bound(SimpleNamespace(D=D, h=f.p.h))
         bits = round(-math.log2(b), 2)
@@ -265,13 +279,25 @@ def verify_spend(tx, raw_hex, index, spk, value, cls, mode):
             items = cls['items']; p = f.p
             coms = [push_value(o, it) for o, it in items[:p.n]][::-1]
             pub = push_value(*items[-2])
-            rebuilt = (p2wsh_pins.script_of(coms, pub, D, p.k) if p.k else p2wsh.script_of(coms, pub, D, clamp=p.clamp))
+            sched = getattr(p, 'sched', None)
+            rebuilt = (p2wsh_tags.script_of(coms, pub, D, sched, p.sizes) if sched else
+                       p2wsh_pins.script_of(coms, pub, D, p.k) if p.k else p2wsh.script_of(coms, pub, D, clamp=p.clamp))
             checks['rebuilt'] = rebuilt == script
-            Ts, idx, at = [None] * p.h, [None] * p.h, 1
+            Ts, idx, at = [None] * p.h, [None] * p.h, 1 + (len(p.sizes) if sched else 0)       # the tags come first
             for i in reversed(range(p.h)):                    # [tag] T A opening B index, the last position first
                 g = wit[at:at + (6 if i < p.k else 5)]; at += len(g)
                 Ts[i], idx[i] = g[-5], decode_num(g[-1])
-            if p.k:
+            if sched:
+                # Which commitment each position opens and each tag meets, read by their hashes: the witness shows
+                # the opening of a position (HASH160) and the tag of a group, SHA256 of an opening (RIPEMD160).
+                at_com = {c: j for j, c in enumerate(coms)}
+                entries = [at_com[hash160(wit[1 + len(p.sizes) + 5 * (p.h - 1 - i) + 2])] for i in range(p.h)]
+                tags = [at_com[hashlib.new('ripemd160', t).digest()] for t in wit[1:1 + len(p.sizes)]]
+                left = p2wsh_tags.arrangements(p.n, sched, p.sizes, entries, tags, p.cap)   # counted to the cap + 1
+                checks['arrangements'] = 1 <= left <= p.cap
+                det['arrangements'] = left; det['cutoff'] = p.cap
+                det['forgery_bits_spend'] = forgery_bits(cls, min(left, p.cap)) if checks['arrangements'] else None
+            elif p.k:
                 pool, entries, tags = list(range(p.n)), [], []
                 for i, d in enumerate(idx):
                     entries.append(pool.pop(d))

@@ -12,7 +12,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from qsb2 import check, ecc, legacy, legacy_four, legacy_four_solver, model, p2wsh, p2wsh_pins, predicate as pr, solver  # noqa: E402
+from qsb2 import check, ecc, legacy, legacy_four, legacy_four_solver, model, p2wsh, p2wsh_pins, p2wsh_tags, predicate as pr, solver  # noqa: E402
 from qsb2.script import find_and_delete, push, parse, push_value, encode_num, decode_num, is_strict_der, hash160, count_ops  # noqa: E402
 from qsb2.tx import Tx, Input, parse_tx, script_of_address, segwit_address  # noqa: E402
 
@@ -44,7 +44,8 @@ def basics():
     lk = p2wsh.Lock.generate(p2wsh.TEST_LIMITS); d = p2wsh.to_json(lk, 'regtest')
     old = {k: x for k, x in d.items() if k != 'clamp'}
     test('a lock file of the P2WSH lock with no pins, already funded: read back, with clamp: false and without the key',
-         p2wsh_pins.from_json(d).script == lk.script and p2wsh_pins.from_json(old).script == lk.script)
+         p2wsh_pins.from_json(d).script == lk.script and p2wsh_pins.from_json(old).script == lk.script
+         and p2wsh_tags.from_json(d).script == lk.script and p2wsh_tags.from_json(old).script == lk.script)
     test('bech32: the BIP 173 vector', segwit_address('main', 0, bytes.fromhex('751e76e8199196d454941c45d1b3a323f1433bd6'))
          == 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4')
     test('bech32: decoded back to its script', script_of_address('bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4', 'main')
@@ -106,11 +107,14 @@ def curve():
 
 def figures():
     print('the figures of SegWit PQSB at level 80')
-    lock = p2wsh_pins.PinLock.level(80)
-    test('the script: 1,985 bytes and 201 operations', (len(lock.script), lock.ops()) == (1985, 201))
+    lock = p2wsh_tags.TagLock.level(80)
+    test('the script: 2,686 bytes and 201 operations', (len(lock.script), lock.ops()) == (2686, 201))
     test('the correction delta: 2^-90.197 at 58 and 2^-82.304 at 59', near(math.log2(pr.delta(58)), -90.197) and near(math.log2(pr.delta(59)), -82.304))
-    test('the forger\'s bound 2^-80.09', near(math.log2(lock.forgery_bound()), -80.09, 2))
-    test('the signer: 2^31.79 tries', near(math.log2(lock.owner_tries()), 31.79, 2), f'2^{math.log2(lock.owner_tries()):.3f}')
+    test('the forger\'s bound 2^-80.00', near(math.log2(lock.forgery_bound()), -80.00, 2))
+    test('the signer: 2^27.46 tries', near(math.log2(lock.owner_tries()), 27.46, 2), f'2^{math.log2(lock.owner_tries()):.3f}')
+    old = p2wsh_pins.PinLock.level(80)
+    test('the earlier lock with pins at level 80, still spent: 1,985 bytes, the bound 2^-80.09, 2^31.79 tries',
+         len(old.script) == 1985 and near(math.log2(old.forgery_bound()), -80.09, 2) and near(math.log2(old.owner_tries()), 31.79, 2))
 
 
 def mainnet():
@@ -196,6 +200,23 @@ def p2wsh_solver_hits():
                 got = [int(x[1][2:]) for x in lines if x and x[0] == 'HIT']
                 test(f'{os.path.basename(b)}, {level}{", " + " ".join(map(str, ex)) if ex and solver.is_cpu(b) else ""}: '
                      f'{len(want)} hits over {n:,} locktimes, as Python', set(got) == want and len(got) == len(want), f'{len(got)} reported')
+    # The lock with tags: the solver reports the locktimes at which every position has an opening, each used once, as
+    # for the lock above; the tags and the cap are then asked in Python, which keeps a part of them.
+    for bits in (80, 77):
+        lock = p2wsh_tags.TagLock.level(bits, test=True); level = f'the lock with tags, {lock.h} positions, {lock.n} commitments'
+        tx = Tx(2, 0); tx.inputs.append(Input('c5' * 32, 2, p2wsh.SEQ_NO_RELATIVE | 9)); tx.outputs.append((77_000, b'\x00\x14' + bytes(range(20))))
+        lt0, n = solver.LOCKTIME_START + 12_345, 1 << 12
+        want, kept = set(), set()
+        for lt in range(lt0, lt0 + n):
+            tx.locktime = lt
+            if p2wsh.Lock.try_tx(lock, tx, 80_000): want.add(lt)
+            if lock.try_tx(tx, 80_000): kept.add(lt)
+        for b in builds:
+            lines = solver._run(b, [solver.job(lock, tx, 80_000, lt0, n)], ['--max-hits', 1 << 30] + ([] if solver.is_cpu(b) else ['--batch', 256]), cpu_batch=256)
+            got = [int(x[1][2:]) for x in lines if x and x[0] == 'HIT']
+            test(f'{os.path.basename(b)}, {level}: {len(want)} hits over {n:,} locktimes, as Python without the tags; '
+                 f'{len(kept)} of them have tags within the cap of {lock.cutoff}',
+                 set(got) == want and len(got) == len(want) and kept <= want and 0 < len(kept) < len(want), f'{len(got)} reported')
 
 
 def legacy_fundtx_key():
@@ -322,6 +343,68 @@ def legacy_default_solver():
         f4.default_solver, f4.cpu_has_sha = saved
 
 
+def segwit_default_solver():
+    """The SegWit commands' default search (solver.segwit_solver): with a GPU build and a CPU build with the SHA-256
+    instructions both built, the faster of the two as measured on the lock, for a search long enough to be worth the
+    two runs; default_solver otherwise."""
+    print('SegWit: the search the commands choose')
+    import shutil, tempfile
+    saved = solver.SOLVER_DIR, solver.rate
+    long, short = p2wsh_tags.TagLock.level(88), p2wsh_tags.TagLock.level(80)      # 2^35.46 and 2^27.46 expected tries
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            solver.SOLVER_DIR = d
+            def have(*names):
+                for f in os.listdir(d): os.unlink(os.path.join(d, f))
+                for n in names:
+                    with open(os.path.join(d, n), 'w') as f: f.write('#!/bin/sh\n')
+                    os.chmod(os.path.join(d, n), 0o755)
+            def pick(rates, lock=long, **kw):
+                runs, log = [], []
+                solver.rate = lambda lk, path, seconds: (runs.append((os.path.basename(path), seconds)) or
+                                                         (int(rates[os.path.basename(path)] * seconds), seconds))
+                got = solver.segwit_solver(lock, log=log.append, **kw)
+                return got and os.path.basename(got), runs, log
+            both = [('search_metal', solver.PICK_SECONDS), ('search_armsha_cpu', solver.PICK_SECONDS)]
+            have('search_metal', 'search_armsha_cpu', 'search_cpu')
+            got, runs, log = pick({'search_metal': 57e6, 'search_armsha_cpu': 85e6})
+            test('a GPU build and a faster CPU build, a long search: both timed on the lock, the CPU build taken, one line logged',
+                 got == 'search_armsha_cpu' and runs == both and len(log) == 1 and 'search_armsha_cpu searches' in log[0], f'{got}; {log}')
+            got, runs, log = pick({'search_metal': 300e6, 'search_armsha_cpu': 85e6})
+            test('the GPU build faster: the GPU build taken', got == 'search_metal' and runs == both and 'search_metal searches' in log[0], str(got))
+            got, runs, log = pick({'search_metal': 50e6, 'search_armsha_cpu': 50e6})
+            test('the two level: the GPU build, as before', got == 'search_metal' and runs == both, str(got))
+            got, runs, log = pick({'search_metal': 57e6, 'search_armsha_cpu': 85e6}, lock=short)
+            test('a search expected under PICK_TRIES tries: nothing timed, the build default_solver names',
+                 short.owner_tries() < solver.PICK_TRIES <= long.owner_tries() and got == 'search_metal' and not runs and not log, f'{got}, {runs}')
+            got, runs, log = pick({'search_metal': 57e6, 'search_armsha_cpu': 85e6}, lock=short, always=True)
+            test('the same with always, as p2wsh rate asks: both timed, the faster taken', got == 'search_armsha_cpu' and runs == both, str(got))
+            for names, want in ((('search_metal', 'search_cpu'), 'search_metal'), (('search_armsha_cpu', 'search_cpu'), 'search_armsha_cpu'),
+                                (('search', 'search_shani_cpu'), None), (('search_cpu',), 'search_cpu'), ((), None)):
+                have(*names)
+                got, runs, log = pick({'search': 9e9, 'search_shani_cpu': 2e7})
+                if want is None and names:
+                    test('search with search_shani_cpu: both timed, search taken', got == 'search' and len(runs) == 2, str(got))
+                else:
+                    test(f'only {" and ".join(names) or "no build"}: nothing timed, {want or "none"}', got == want and not runs and not log, str(got))
+            solver.rate = saved[1]
+            real = next((n for n in ('search_armsha_cpu', 'search_shani_cpu') if check.binary_in(saved[0], n)), None)
+            if not real: return skip('two real builds timed', 'no CPU build with the SHA-256 instructions in solver/')
+            have()
+            for n in ('search', real): shutil.copy(os.path.join(saved[0], real), os.path.join(d, n))     # a copy stands in for the GPU build
+            log = []
+            got = solver.segwit_solver(short, log=log.append, always=True)
+            test(f'two copies of {real}, one named search: each is run on the lock and one of them is taken',
+                 got in (os.path.join(d, 'search'), os.path.join(d, real)) and len(log) == 1 and ' tries a second on this lock' in log[0], log[0] if log else str(got))
+            from qsb2 import cli
+            tx = cli.p2wsh_build_spend(p2wsh_tags.TagLock.level(64), 'regtest', 'cd' * 32 + ':0', 100_000, segwit_address('regtest', 0, bytes(20)),
+                                       2_000, log=log.append)
+            test('p2wsh_build_spend with no solver named searches with the build chosen (a short search: nothing timed)',
+                 'found by search:' in log[-1] and sum(' tries a second on this lock' in x for x in log) == 1 and len(tx.inputs[0].witness) > 1, log[-1])
+    finally:
+        solver.SOLVER_DIR, solver.rate = saved
+
+
 def legacy_four_solver_spend():
     """A spend at D = 58 found by the solver, for the sizes of level 124 and of level 140."""
     print('legacy, four components: spends at D = 58 found by the solver')
@@ -347,10 +430,29 @@ def legacy_four_solver_spend():
 
 
 def p2wsh_levels():
-    print('SegWit PQSB: the six levels, the lock with pins')
-    nine, eight = (1985, 79, 9, 4), (2176, 88, 8, 6)
-    want = {64: (nine, 15.79, -64.09), 72: (nine, 23.79, -72.09), 80: (nine, 31.79, -80.09), 87: (eight, 37.79, -87.0),
-            88: (nine, 39.79, -88.09), 95: (eight, 45.79, -95.0)}
+    print('SegWit PQSB: the ten levels, the lock with tags')
+    a, b_, c = (2686, 113, 8, 'AllBlCllllf', '422', 1), (2686, 113, 8, 'AlBllCllllf', '224', 2), (2036, 82, 9, 'AllBlClllllf', '424', 4)
+    want = {64: (a, 11.46, -64.0), 72: (a, 19.46, -72.0), 77: (c, 24.9, -77.0), 79: (b_, 26.99, -79.0), 80: (a, 27.46, -80.0),
+            85: (c, 32.9, -85.0), 87: (b_, 34.99, -87.0), 88: (a, 35.46, -88.0), 93: (c, 40.9, -93.0), 95: (b_, 42.99, -95.0)}
+    for b, ((size, n, h, sched, sizes, cap), t, f) in want.items():
+        lk = p2wsh_tags.TagLock.level(b)
+        got = (len(lk.script), round(math.log2(lk.owner_tries()), 2), round(math.log2(lk.forgery_bound()), 2))
+        test(f'level {b}: {size:,} bytes, 201 operations, {n} commitments, {h} positions, schedule {sched} {sizes}, cap {cap}; '
+             f'the signer 2^{t}, the bound 2^{f}', got == (size, t, f) and lk.ops() == 201
+             and (lk.n, lk.h, lk.sched, lk.sizes, lk.cutoff) == (n, h, sched, sizes, cap) and lk.D == p2wsh_tags.LEVELS[b][0], f'{got}')
+    lk = p2wsh_tags.TagLock.level(64)
+    d = json.loads(json.dumps(p2wsh_tags.to_json(lk, 'regtest')))
+    back = p2wsh_tags.from_json(d)
+    test('a lock file that `p2wsh new` writes loads again as the lock with tags, with the same script',
+         isinstance(back, p2wsh_tags.TagLock) and back.script == lk.script and back.cutoff == 1)
+    try: p2wsh_tags.from_json(dict(d, script=d['script'][:-2] + '00')); wrong = False
+    except ValueError: wrong = True
+    test('a file of the lock with tags with another script is refused', wrong)
+    print('SegWit PQSB: the earlier lock with pins, no longer made, still loaded and spent')
+    nine, eight, five = (1985, 79, 9, 4), (2176, 88, 8, 6), (2402, 99, 8, 5)
+    want = {64: (nine, 15.79, -64.09), 72: (nine, 23.79, -72.09), 77: (five, 28.11, -77.42), 79: (eight, 29.79, -79.0),
+            80: (nine, 31.79, -80.09), 85: (five, 36.11, -85.42), 87: (eight, 37.79, -87.0), 88: (nine, 39.79, -88.09),
+            93: (five, 44.11, -93.42), 95: (eight, 45.79, -95.0)}
     for b, ((size, n, h, k), t, f) in want.items():
         lk = p2wsh_pins.PinLock.level(b)
         got = (len(lk.script), round(math.log2(lk.owner_tries()), 2), round(math.log2(lk.forgery_bound()), 2))
@@ -358,9 +460,9 @@ def p2wsh_levels():
              got == (size, t, f) and lk.ops() == 201 and (lk.n, lk.h, lk.k) == (n, h, k) and lk.D == p2wsh_pins.LEVELS[b][0], f'{got}')
     lk = p2wsh_pins.PinLock.level(64)
     d = json.loads(json.dumps(p2wsh_pins.to_json(lk, 'regtest')))
-    back = p2wsh_pins.from_json(d)
-    test('a lock file that `p2wsh new` writes loads again as the lock with pins, with the same script',
-         isinstance(back, p2wsh_pins.PinLock) and back.script == lk.script and back.k == 4)
+    back = p2wsh_tags.from_json(d)                    # the loader `p2wsh spend` and the page use
+    test('a lock file of the earlier lock loads again as the lock with pins, with the same script',
+         type(back) is p2wsh_pins.PinLock and back.script == lk.script and back.k == 4 and p2wsh_pins.from_json(d).script == lk.script)
     try: p2wsh_pins.from_json(dict(d, script=d['script'][:-2] + '00')); wrong = False
     except ValueError: wrong = True
     try: p2wsh_pins.from_json(dict({k: x for k, x in d.items() if k != 'pins'}, clamp=True)); refused = False
@@ -554,10 +656,12 @@ def legacy_mainnet():
 def regtest():
     print('regtest')
     for args in (['p2wsh', 'demo'], ['p2wsh', 'demo', '--python', '--level', '88'],
-                 ['p2wsh', 'demo', '--level', '64', '--real'], ['p2wsh', 'demo', '--level', '87'],
+                 ['p2wsh', 'demo', '--level', '64', '--real'], ['p2wsh', 'demo', '--level', '87'], ['p2wsh', 'demo', '--level', '77'],
+                 ['p2wsh', 'demo', '--pins'], ['p2wsh', 'demo', '--pins', '--python', '--level', '87'],     # the earlier lock, still spent
+                 ['p2wsh', 'demo', '--pins', '--level', '64', '--real'],
                  ['legacy', 'demo', '--level', '124', '--D', '58'], ['legacy', 'demo', '--python', '--level', '124', '--D', '58'],
                  ['legacy', 'demo', '--level', '116', '--D', '57', '57', '57', '57'],):
-        if args == ['p2wsh', 'demo'] and not solver.default_solver():
+        if args[:2] == ['p2wsh', 'demo'] and '--python' not in args and not solver.default_solver():
             skip('p2wsh demo with the solver', 'solver/ not built'); continue
         p = subprocess.run([sys.executable, '-m', 'qsb2'] + args, cwd=ROOT, capture_output=True, text=True)
         out = p.stdout
@@ -568,7 +672,7 @@ def regtest():
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--regtest', action='store_true'); a = ap.parse_args()
-    basics(); curve(); figures(); mainnet(); p2wsh_spends(); p2wsh_solver_hits(); legacy_fundtx_key(); legacy_four_solver_hits(); legacy_default_solver(); legacy_four_solver_spend(); p2wsh_levels(); legacy_four_spends(); legacy_mainnet()
+    basics(); curve(); figures(); mainnet(); p2wsh_spends(); p2wsh_solver_hits(); legacy_fundtx_key(); legacy_four_solver_hits(); legacy_default_solver(); segwit_default_solver(); legacy_four_solver_spend(); p2wsh_levels(); legacy_four_spends(); legacy_mainnet()
     if a.regtest: regtest()
     print(f'\n{len(failed)} failed, {len(skipped)} skipped')
     return 1 if failed else 0

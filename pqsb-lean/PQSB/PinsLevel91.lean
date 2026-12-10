@@ -1,9 +1,11 @@
 /-
 Practical Quantum Safe Bitcoin: Lean 4 formalization.
 
-PQSB-segwit, the 91.42-bit row of Table 1 (paper Section `sec:segwit-inst`): a lock with eight
-positions, 110 commitments and four pins, whose released signatures have 24 arrangements, with
-short signatures of exact length 54 at the first position and 59 at the other seven.
+PQSB-segwit, earlier 91.42-bit single-position-pin layout (`N = 110`, `h = 8`, four pins,
+24 arrangements; see Section 8.1 and Appendix G; the current paper's 105-commitment
+multi-position pin lock is in `MultiPins.lean`): a lock with eight positions, 110 commitments
+and four pins, whose released signatures have 24 arrangements, with short signatures of exact
+length 54 at the first position and 59 at the other seven.
 
 The statements are those of `PinsParams.lean` and `PinsResources.lean` for the lock with 79
 commitments, evaluated for this layout. As there, `α ≈ 2^(-91.415)` is certified as
@@ -65,7 +67,7 @@ theorem arrangementCount_segwit91 {es : Fin 8 → Fin 110} {tags : List (Fin 110
 def segwitD91 : Fin 8 → ℕ := ![54, 59, 59, 59, 59, 59, 59, 59]
 
 set_option maxRecDepth 100000 in
-/-- **The 91.415-bit forgery target** (Table 1 of the paper, last row). For 24 arrangements at
+/-- **The 91.415-bit forgery target** (earlier single-position-pin layout). For 24 arrangements at
 these lengths, `2^(-91.416) < α-bound < 2^(-91.415)`. -/
 theorem segwit_target_91 :
     arrNum 24 segwitD91 ^ 1000 * 2 ^ 91415 < (secpQ ^ 9) ^ 1000

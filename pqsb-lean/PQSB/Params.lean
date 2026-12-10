@@ -2,7 +2,7 @@
 Practical Quantum Safe Bitcoin: Lean 4 formalization.
 
 Numerical bounds for secp256k1: Appendix A.4 (the table of `Δ_D`), the forgery targets of
-PQSB-legacy (Section 8.2, Table 1 and Appendix E), and the forgery targets and nonce counts of
+PQSB-legacy (Section 6.2.2, Table 2 and Appendix E), and the forgery targets and nonce counts of
 the PQSB-segwit lock without pins. That lock is an earlier one, with 90 commitments and ten
 positions, or 121 commitments and nine positions. Its numbers are not in the paper.
 
@@ -211,10 +211,10 @@ set_option maxRecDepth 100000 in
 theorem Delta_55 : excNum 55 ^ 1000 * 2 ^ 113679 < (secpQ ^ 2) ^ 1000
     ∧ (secpQ ^ 2) ^ 1000 < excNum 55 ^ 1000 * 2 ^ 113681 := by decide +kernel
 
-/-! ### PQSB-legacy forgery targets (Section 8.2, Table 1, Appendix E)
+/-! ### PQSB-legacy forgery targets (Section 6.2.2, Table 2, Appendix E)
 
 The target is `-log₂ ∏_i (p_{D_i} + Δ_{D_i})`, the exponent of the last term of the bound in
-Section 7.2.2, where `∏_i (p_{D_i} + Δ_{D_i}) = ∏_i accNum D_i / q⁸`. -/
+Section 6.2.2, where `∏_i (p_{D_i} + Δ_{D_i}) = ∏_i accNum D_i / q⁸`. -/
 
 set_option maxRecDepth 100000 in
 /-- Lengths `(56, 56, 56, 56)`: the target lies in `(123.999, 124.001)` bits. -/
@@ -393,7 +393,7 @@ theorem segwit_nopins_nine_Q_nonce :
     thetaNum 121 D9 ^ 1000 * 2 ^ 41220 < (secpQ ^ 9) ^ 1000
     ∧ (secpQ ^ 9) ^ 1000 < thetaNum 121 D9 ^ 1000 * 2 ^ 41222 := by decide +kernel
 
-/-- `p_56 - p_55 = (255/256) · 2^225 / q ≈ (255/256) · 2^-31` (Section 8.2). -/
+/-- `p_56 - p_55 = (255/256) · 2^225 / q ≈ (255/256) · 2^-31` (Appendix E). -/
 theorem honest_probability_56 : 4 * (Lmax 28 - Lmax 27) * 256 = 255 * 2 ^ 225 := by
   decide +kernel
 
