@@ -165,6 +165,7 @@ def script_of_address(addr, network):
     low = addr.lower()
     if low.startswith(HRP[network] + '1'):
         if addr not in (low, addr.upper()): raise ValueError('an address is all lower case or all upper case')
+        if any(c not in _CHARSET for c in low[low.rindex('1') + 1:]): raise ValueError('a character that no bech32 address has')
         hrp, data = low[:low.rindex('1')], [_CHARSET.index(c) for c in low[low.rindex('1') + 1:]]
         if hrp != HRP[network]: raise ValueError('the address is for another network')
         const = _polymod(_expand(hrp) + data)
@@ -176,6 +177,7 @@ def script_of_address(addr, network):
         return bytes([version + 0x50 if version else 0, len(prog)]) + prog
     alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
     n = 0
+    if any(c not in alphabet for c in addr): raise ValueError('a character that no address has')
     for c in addr: n = n * 58 + alphabet.index(c)
     raw = bytes(len(addr) - len(addr.lstrip('1'))) + n.to_bytes((n.bit_length() + 7) // 8, 'big')   # each leading 1 is a zero byte
     if len(raw) != 25: raise ValueError('not an address by its length')

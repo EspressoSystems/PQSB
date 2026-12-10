@@ -56,6 +56,13 @@ def basics():
     test('the fixed r: X(((q + 1) / 2) G), 21 bytes', pr.r == ecc.mul((ecc.N + 1) // 2)[0] % ecc.N and ecc.der_len(pr.r) == 21)
     test('the dummy signatures\' first numbers: the table is the x-coordinates below 128, computed again',
          list(legacy.DUMMY_X) == [x for x in range(1, 128) if ecc.lift_x(x)], f'{len(legacy.DUMMY_X)} numbers')
+    def says(addr):
+        try: script_of_address(addr, 'main')
+        except ValueError as e: return str(e)
+    test('an address with a character it cannot have is refused by name, bech32 and base58',
+         says('bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3tb') == 'a character that no bech32 address has'
+         and says('1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfN0') == 'a character that no address has'
+         and says('1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa') is None)
 
 
 def _plain_mul(k, pt=ecc.G):
