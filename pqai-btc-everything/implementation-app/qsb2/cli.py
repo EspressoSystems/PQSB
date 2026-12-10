@@ -6,7 +6,8 @@
     p2wsh new LOCK.json [--level 80] [--network N]   a lock with fresh secrets; prints the address to fund
     p2wsh spend LOCK.json --outpoint TXID:V --amount SATS --to ADDR --fee SATS [--funding FUND.hex]
                 [--solver PATH | --python | --hybrid]   search, check, write LOCK.spend.hex for your own node to
-                                             broadcast; a fee under 1 sat/vB is refused (--low-fee writes it all the same)
+                                             broadcast; a fee under 1 sat/vB is refused (--low-fee writes it all the same),
+                                             as is a fee over 150 sat/vB or over half the coin (--high-fee writes it)
     p2wsh demo [--level 80] [--real] [--solver PATH | --python | --hybrid] [--pins]   funded, spent, relayed and mined on
                                              regtest; test limits unless --real; --pins: the earlier lock with pins,
                                              which is still spent
@@ -15,6 +16,7 @@
     legacy new LOCK.json --level 124 [--D 58] [--network N]   the legacy lock with four components
     legacy fundtx LOCK.json --input TXID:V --input-sats S --value V --change ADDR --fee F [--key KEY.json --prev PREV.hex]
     legacy spend LOCK.json --funding FUND.hex --to ADDR --fee F [--output N | --outpoint TXID:N] [--solver PATH | --python | --hybrid]
+                                             a fee over 150 sat/vB or over half the coin is refused (--high-fee writes it)
     legacy demo [--level 124] [--D 58] [--solver PATH | --python | --hybrid]   funded, spent and mined on regtest
     legacy rate [--solver PATH] [--quick] [--hybrid]   the search's rates here (Python's, or the solver's), and the time to sign at each level
 
@@ -46,7 +48,8 @@ component's ranks the CPU build takes (measured at the start by default). rate -
 both at once and their sum. Without --hybrid every command searches as before.
 
 LOCK.json holds the secrets: it is written with mode 600 and must never be committed or shared. A lock is spent
-once: the tools refuse a second, different spend, which would show more openings.
+once: the tools refuse a second, different spend, which would show more openings. So a spend's fee cannot be lowered
+after it is written: a fee that looks like a slip of the keyboard is refused unless --high-fee is given.
 """
 import argparse
 from contextlib import contextmanager
@@ -353,6 +356,23 @@ def p2wsh_build_spend(lock, network, outpoint, amount, to, fee, how=None, log=pr
     return tx
 
 
+HIGH_RATE = 150                              # sat/vB: a fee rate above this is refused without --high-fee
+
+
+def fee_slip(fee, rate_, sats):
+    """Whether a fee looks like a slip of the keyboard: a rate over HIGH_RATE sat/vB, or a fee over half the coin."""
+    return rate_ > HIGH_RATE or 2 * fee > sats
+
+
+def _high_fee(fee, vsize, sats):
+    """Exits, before anything is signed, when a fee looks like a slip and --high-fee was not given. A lock is spent
+    once: the fee of a written spend can never be lowered, since a second spend would show more openings."""
+    return (f'not written: a fee of {fee:,} sats is {fee / vsize:,.1f} sat/vB for this spend of {vsize:,} vB, and '
+            f'{100 * fee / sats:.1f}% of the {sats:,} sats spent. A fee over {HIGH_RATE} sat/vB or over half the coin is '
+            'taken for a slip: a lock is spent once, so a fee written into its spend cannot be lowered later. The lock is '
+            'not spent: run it again with the fee you meant, or with --high-fee to write this one.')
+
+
 def _low_fee(fee, vsize):
     return (f'not written: a fee of {fee:,} sats is under 1 sat/vB for this spend of {vsize:,} vB, and many nodes relay nothing '
             f'below that. The lock is not spent: run it again with --fee {vsize:,} or more (--low-fee writes it as it is).')
@@ -390,6 +410,8 @@ def _build_p2wsh_spend(a, d):
     pair = _pair(a)
     most = lock.spend_vsize(script_of_address(a.to, d['network'])) if hasattr(lock, 'spend_vsize') else 0   # before the search,
     if a.fee < most - 1 and not a.low_fee: sys.exit(_low_fee(a.fee, most))                                   # which can be long
+    if not getattr(a, 'high_fee', False) and fee_slip(a.fee, a.fee / most if most else 0, a.amount):                        # most: the largest size,
+        sys.exit(_high_fee(a.fee, most or 1, a.amount))                                                  # so the lowest rate
     tx = p2wsh_build_spend(lock, d['network'], a.outpoint, a.amount, a.to, a.fee, 'python' if a.python else a.solver, pair=pair)
     good, why, _ = model.run(lock.script, tx.inputs[0].witness[:-1], tx, 0, a.amount, legacy=False)
     c = check.consensus(tx.serialize().hex(), open(a.funding).read().strip(), tx.inputs[0].vout) if a.funding else None
@@ -398,6 +420,7 @@ def _build_p2wsh_spend(a, d):
     if d['network'] == 'main' and c is not True: sys.exit('mainnet spend requires funding and a passing consensus verifier')
     if not good or c is False: sys.exit('not written: a check refused it')
     if a.fee < tx.vsize() and not a.low_fee: sys.exit(_low_fee(a.fee, tx.vsize()))
+    if not getattr(a, 'high_fee', False) and fee_slip(a.fee, a.fee / tx.vsize(), a.amount): sys.exit(_high_fee(a.fee, tx.vsize(), a.amount))
     return tx
 
 
@@ -597,6 +620,7 @@ def _build_legacy_spend(a, d):
     fid, vout, amt = parse_funding(bytes.fromhex(fund_hex), lock.script, output)
     outputs = [(amt - a.fee, script_of_address(a.to, d['network']))]
     if outputs[0][0] < 546: sys.exit('the fee leaves too little to pay out')
+    if not getattr(a, 'high_fee', False) and 2 * a.fee > amt: sys.exit(_high_fee(a.fee, lock.spend_size(outputs[0][1]), amt))   # before the search
     print(f'funding {fid}:{vout}, {amt:,} sats; paying {outputs[0][0]:,}, fee {a.fee:,}')
     tx, _ = legacy_build_spend(lock, (fid, vout), outputs, how='python' if a.python else a.solver, pair=pair)
     raw = tx.serialize().hex()
@@ -606,6 +630,7 @@ def _build_legacy_spend(a, d):
           f'{a.fee / (len(raw) // 2):.2f} sat/vB')
     if d['network'] == 'main' and c is not True: sys.exit('mainnet spend requires funding and a passing consensus verifier')
     if not good or c is False: sys.exit('not written: a check refused it')
+    if not getattr(a, 'high_fee', False) and fee_slip(a.fee, a.fee / tx.vsize(), amt): sys.exit(_high_fee(a.fee, tx.vsize(), amt))
     return tx
 
 
@@ -797,6 +822,7 @@ def main(argv=None):
     s.add_argument('--fee', type=int, required=True); s.add_argument('--solver'); s.add_argument('--python', action='store_true')
     s.add_argument('--funding', help='the funding transaction as hex, for a check by the consensus library')
     s.add_argument('--low-fee', action='store_true', help='write a spend that pays under 1 sat/vB, which many nodes do not relay')
+    s.add_argument('--high-fee', action='store_true', help=f'write a spend whose fee is over {HIGH_RATE} sat/vB or over half the coin')
     _hybrid_flags(s)
     s = w.add_parser('demo'); s.add_argument('--python', action='store_true')
     s.add_argument('--level', choices=P2WSH_LEVELS, default='80')
@@ -824,6 +850,7 @@ def main(argv=None):
                                       'output is the one spent. For a tool that asked about it before the spend')
     s.add_argument('--solver', help='the solver to search with; by default the one built in solver/')
     s.add_argument('--python', action='store_true', help='search in Python on every core')
+    s.add_argument('--high-fee', action='store_true', help=f'write a spend whose fee is over {HIGH_RATE} sat/vB or over half the coin')
     _hybrid_flags(s, share=True)
     s = l.add_parser('rate'); s.add_argument('--solver', help='the solver\'s rates (legacy_four_solver.rates) instead of Python\'s')
     s.add_argument('--quick', action='store_true', help='fewer tries: a first look in seconds rather than minutes')

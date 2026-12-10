@@ -357,12 +357,15 @@ class Confirm(ValueError):
         super().__init__(text); self.key = key; self.value = value
 
 
-HIGH_RATE = 150                              # sat/vB: a fee rate above this is asked about before it is used
+HIGH_RATE = wallet_cli.HIGH_RATE             # sat/vB: a fee rate above this is asked about before it is used
+fee_slip = wallet_cli.fee_slip               # the signer refuses the same fees unless given --high-fee
 
 
-def fee_slip(fee, rate_, sats):
-    """Whether a fee looks like a slip of the keyboard: a rate over HIGH_RATE sat/vB, or a fee over half the coin."""
-    return rate_ > HIGH_RATE or 2 * fee > sats
+def high_fee_flag(fee, rate_, sats):
+    """--high-fee for the signer once the owner has agreed to a fee that fee_slip flags. The rate is the one asked
+    about: the spend's own size is at most the size this rate was multiplied by, so its rate is a little higher, and a
+    rate just under HIGH_RATE could cross it. Any rate within 2% of HIGH_RATE is passed on as agreed for that reason."""
+    return ['--high-fee'] if fee_slip(fee, rate_ * 1.02, sats) else []
 
 
 def fee_asked(b, fee, rate_, sats, what):
@@ -1223,12 +1226,12 @@ def api_spend(b):
             raise FieldError('fee_rate', f'The vault holds {int(sats):,} sats: a fee of {fee:,} leaves too little to pay out.')
         fee_asked(b, fee, r, int(sats), 'the spend')
         return run_job('spend', ['p2wsh', 'spend', path('lock'), '--outpoint', op, '--amount', sats, '--to', to,
-                                 '--fee', fee, '--funding', path('funding')])
+                                 '--fee', fee, '--funding', path('funding')] + high_fee_flag(fee, r, int(sats)))
     t = _parse(read_text('funding'))
     fid, vout = legacy_lock_out(read_text('funding'), agreed)
     fee_asked(b, fee, r, t.outputs[vout][0], 'the spend')
     return run_job('spend', ['legacy', 'spend', path('lock'), '--funding', path('funding'), '--to', to, '--fee', fee,
-                             '--outpoint', f'{fid}:{vout}'])
+                             '--outpoint', f'{fid}:{vout}'] + high_fee_flag(fee, r, t.outputs[vout][0]))
 
 
 # ---------------------------------------------------------------- the page's own regtest node

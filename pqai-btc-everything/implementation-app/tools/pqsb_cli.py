@@ -307,13 +307,13 @@ def spend(mode, level, hw):
             A._paying(*paid, e.value, int(op.split(':')[1]))
         if int(sats) - fee < A.txm.dust(A.payout_script(to)): raise ValueError(f'the vault holds {int(sats):,} sats: a fee of {fee:,} leaves too little to pay out')
         args = ['p2wsh', 'spend', A.path('lock'), '--outpoint', op, '--amount', sats, '--to', to, '--fee', fee,
-                '--funding', A.path('funding')]
+                '--funding', A.path('funding')] + A.high_fee_flag(fee, rt, held)
     else:
         try: fid, vout = A.legacy_lock_out(read('funding'), False)
         except A.Confirm as e:                      # a funding that pays the lock more than once, not asked about yet
             if not yes(e.key, '  ' + str(e).replace('\n\n', '\n  '), 'n'): raise ValueError('no spend was built')
             fid, vout = A.legacy_lock_out(read('funding'), e.value)
-        args = ['legacy', 'spend', A.path('lock'), '--funding', A.path('funding'), '--to', to, '--fee', fee, '--outpoint', f'{fid}:{vout}']
+        args = ['legacy', 'spend', A.path('lock'), '--funding', A.path('funding'), '--to', to, '--fee', fee, '--outpoint', f'{fid}:{vout}'] + A.high_fee_flag(fee, rt, held)
     code, _ = run(args)
     if code != 0 or not read('spend'): raise ValueError('no spend was written')
     say(f'\n  {A.path("spend")}: the spend, built and not sent yet.')
