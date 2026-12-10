@@ -50,6 +50,13 @@ def basics():
          == 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4')
     test('bech32: decoded back to its script', script_of_address('bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4', 'main')
          == bytes.fromhex('0014751e76e8199196d454941c45d1b3a323f1433bd6'))
+    whole = bytes.fromhex('0200000001' + 'ab' * 32 + '00000000' + '00' + 'ffffffff' + '01' + '50c3000000000000' + '00' + '00000000')
+    def cut_refused(raw):
+        try: parse_tx(raw)
+        except ValueError: return True
+        return False
+    test('a transaction cut short at any byte is refused with ValueError, the whole one read',
+         parse_tx(whole).outputs == [(50000, b'')] and all(cut_refused(whole[:n]) for n in range(len(whole))))
     a, b = b'\x01\x02', b'\x03'
     s = push(a) + push(b) + push(a) + bytes([0x4c, 3]) + push(a)[:3]       # the third push of a sits inside PUSHDATA1
     test('FindAndDelete: removes pushes at opcode boundaries only', find_and_delete(s, a) == push(b) + bytes([0x4c, 3]) + push(a)[:3])
