@@ -244,6 +244,68 @@ def legacy_fundtx_key():
              p.stderr.strip()[-60:])
 
 
+def legacy_fundtx_prev():
+    """legacy fundtx and --prev: checked without --key too, a wrong --prev or output number refused with a message and
+    nothing on stdout, and the fee shown is the fee paid when change is dropped."""
+    print('legacy: the funding transaction checked against --prev')
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        key = 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a     # a test key, for this test only
+        h = hash160(ecc.compress(ecc.mul(key)))
+        json.dump(dict(network='regtest', key='%064x' % key), open(os.path.join(d, 'key.json'), 'w'))
+        prev = Tx(2, 0); prev.inputs.append(Input('ee' * 32, 1)); prev.outputs = [(1_000, b'\x51'), (63_000, b'\x00\x14' + h)]
+        open(os.path.join(d, 'prev.hex'), 'w').write(prev.serialize().hex())
+        lock = legacy_four.Lock.level(124, (58, 58, 58, 58))
+        json.dump(legacy_four.to_json(lock, 'regtest'), open(os.path.join(d, 'lock.json'), 'w'))
+        base = ['legacy', 'fundtx', os.path.join(d, 'lock.json'), '--input', f'{prev.txid()}:1', '--input-sats', '63000',
+                '--value', '18288', '--change', segwit_address('regtest', 0, h), '--fee', '44712']
+        with_prev, with_key = ['--prev', os.path.join(d, 'prev.hex')], ['--key', os.path.join(d, 'key.json')]
+
+        def run(args, **other):                              # the command, with other values for some of its options
+            args = list(args)
+            for name, value in other.items(): args[args.index('--' + name.replace('_', '-')) + 1] = value
+            return subprocess.run([sys.executable, '-m', 'qsb2'] + args, cwd=ROOT, capture_output=True, text=True)
+
+        def refused(p, message):                             # the message, no traceback, and nothing on stdout
+            return p.returncode != 0 and p.stdout == '' and message in p.stderr and 'Traceback' not in p.stderr
+
+        p = run(base + with_prev)
+        test('no key, --prev: the unsigned hex alone on stdout, change 0, the fee, and no note',
+             p.returncode == 0 and len(p.stdout.strip().splitlines()) == 1 and 'change 0, fee 44,712' in p.stderr
+             and 'not checked' not in p.stderr, p.stderr.strip()[-80:])
+        p = run(base + with_prev, input_sats='62000', fee='43712')
+        test('no key, refused: an amount that is not the paying output\'s', refused(p, 'does not hold the amount'),
+             p.stderr.strip()[-60:])
+        for n in (5, -1):
+            p = run(base + with_prev, input=f'{prev.txid()}:{n}')
+            test(f'no key, refused: output {n} of a paying transaction with two outputs', refused(p, f'--prev has no output {n}'),
+                 p.stderr.strip()[-60:])
+        p = run(base + with_key + with_prev, input=f'{prev.txid()}:5')
+        test('with the key, refused: output 5 of a paying transaction with two outputs', refused(p, '--prev has no output 5'),
+             p.stderr.strip()[-60:])
+        p = run(base + with_prev, input='ff' * 32 + ':1')
+        test('no key, refused: --prev that is another transaction', refused(p, 'is not the transaction of --input'),
+             p.stderr.strip()[-60:])
+        p = run(base + with_prev, input=f'{prev.txid().upper()}:1')
+        test('no key: the txid of --input in capitals is the same transaction',
+             p.returncode == 0 and len(p.stdout.strip().splitlines()) == 1, p.stderr.strip()[-80:])
+        for text, what in (('zz', 'not hex'), ('', 'empty'), (prev.serialize().hex()[:-2], 'cut short')):
+            open(os.path.join(d, 'bad.hex'), 'w').write(text)
+            p = run(base + ['--prev', os.path.join(d, 'bad.hex')])
+            test(f'no key, refused: --prev that is {what}', refused(p, 'is not a transaction, as hex'), p.stderr.strip()[-60:])
+        p = run(base)
+        test('no key, no --prev: the unsigned hex alone on stdout, and the note that --input-sats is not checked',
+             p.returncode == 0 and len(p.stdout.strip().splitlines()) == 1 and 'is not checked without --prev' in p.stderr,
+             p.stderr.strip()[-80:])
+        p = run(base, input_sats='63100')
+        test('no key, change under 330 dropped: change 0 and the fee paid, 44,812',
+             p.returncode == 0 and 'change 0, fee 44,812' in p.stderr, p.stderr.strip()[-80:])
+        p = run(base + with_key, input_sats='63100')
+        v = parse_tx(bytes.fromhex(p.stdout.strip())).vsize() if p.returncode == 0 else 0
+        test('with the key, change under 330 dropped: the fee paid, 44,812, and its rate',
+             v > 0 and f'change 0, fee 44,812; {v:,} vB, {44_812 / v:.2f} sat/vB' in p.stderr, p.stderr.strip()[-120:])
+
+
 def solver_builds():
     builds = [check.binary_in(solver.SOLVER_DIR, b)
               for b in ('search_cpu', 'search_shani_cpu', 'search_armsha_cpu', 'search', 'search_metal')]
@@ -717,7 +779,7 @@ def regtest():
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--regtest', action='store_true'); a = ap.parse_args()
-    basics(); curve(); figures(); mainnet(); p2wsh_spends(); p2wsh_solver_hits(); legacy_fundtx_key(); legacy_four_solver_hits(); solver_refuses_bad_ranges(); legacy_default_solver(); segwit_default_solver(); legacy_four_solver_spend(); p2wsh_levels(); legacy_four_spends(); legacy_mainnet()
+    basics(); curve(); figures(); mainnet(); p2wsh_spends(); p2wsh_solver_hits(); legacy_fundtx_key(); legacy_fundtx_prev(); legacy_four_solver_hits(); solver_refuses_bad_ranges(); legacy_default_solver(); segwit_default_solver(); legacy_four_solver_spend(); p2wsh_levels(); legacy_four_spends(); legacy_mainnet()
     if a.regtest: regtest()
     print(f'\n{len(failed)} failed, {len(skipped)} skipped')
     return 1 if failed else 0
