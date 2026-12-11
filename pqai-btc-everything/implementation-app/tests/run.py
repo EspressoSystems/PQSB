@@ -244,6 +244,68 @@ def legacy_fundtx_key():
              p.stderr.strip()[-60:])
 
 
+def legacy_fundtx_prev():
+    """legacy fundtx and --prev: checked without --key too, a wrong --prev or output number refused with a message and
+    nothing on stdout, and the fee shown is the fee paid when change is dropped."""
+    print('legacy: the funding transaction checked against --prev')
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        key = 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a     # a test key, for this test only
+        h = hash160(ecc.compress(ecc.mul(key)))
+        json.dump(dict(network='regtest', key='%064x' % key), open(os.path.join(d, 'key.json'), 'w'))
+        prev = Tx(2, 0); prev.inputs.append(Input('ee' * 32, 1)); prev.outputs = [(1_000, b'\x51'), (63_000, b'\x00\x14' + h)]
+        open(os.path.join(d, 'prev.hex'), 'w').write(prev.serialize().hex())
+        lock = legacy_four.Lock.level(124, (58, 58, 58, 58))
+        json.dump(legacy_four.to_json(lock, 'regtest'), open(os.path.join(d, 'lock.json'), 'w'))
+        base = ['legacy', 'fundtx', os.path.join(d, 'lock.json'), '--input', f'{prev.txid()}:1', '--input-sats', '63000',
+                '--value', '18288', '--change', segwit_address('regtest', 0, h), '--fee', '44712']
+        with_prev, with_key = ['--prev', os.path.join(d, 'prev.hex')], ['--key', os.path.join(d, 'key.json')]
+
+        def run(args, **other):                              # the command, with other values for some of its options
+            args = list(args)
+            for name, value in other.items(): args[args.index('--' + name.replace('_', '-')) + 1] = value
+            return subprocess.run([sys.executable, '-m', 'qsb2'] + args, cwd=ROOT, capture_output=True, text=True)
+
+        def refused(p, message):                             # the message, no traceback, and nothing on stdout
+            return p.returncode != 0 and p.stdout == '' and message in p.stderr and 'Traceback' not in p.stderr
+
+        p = run(base + with_prev)
+        test('no key, --prev: the unsigned hex alone on stdout, change 0, the fee, and no note',
+             p.returncode == 0 and len(p.stdout.strip().splitlines()) == 1 and 'change 0, fee 44,712' in p.stderr
+             and 'not checked' not in p.stderr, p.stderr.strip()[-80:])
+        p = run(base + with_prev, input_sats='62000', fee='43712')
+        test('no key, refused: an amount that is not the paying output\'s', refused(p, 'does not hold the amount'),
+             p.stderr.strip()[-60:])
+        for n in (5, -1):
+            p = run(base + with_prev, input=f'{prev.txid()}:{n}')
+            test(f'no key, refused: output {n} of a paying transaction with two outputs', refused(p, f'--prev has no output {n}'),
+                 p.stderr.strip()[-60:])
+        p = run(base + with_key + with_prev, input=f'{prev.txid()}:5')
+        test('with the key, refused: output 5 of a paying transaction with two outputs', refused(p, '--prev has no output 5'),
+             p.stderr.strip()[-60:])
+        p = run(base + with_prev, input='ff' * 32 + ':1')
+        test('no key, refused: --prev that is another transaction', refused(p, 'is not the transaction of --input'),
+             p.stderr.strip()[-60:])
+        p = run(base + with_prev, input=f'{prev.txid().upper()}:1')
+        test('no key: the txid of --input in capitals is the same transaction',
+             p.returncode == 0 and len(p.stdout.strip().splitlines()) == 1, p.stderr.strip()[-80:])
+        for text, what in (('zz', 'not hex'), ('', 'empty'), (prev.serialize().hex()[:-2], 'cut short')):
+            open(os.path.join(d, 'bad.hex'), 'w').write(text)
+            p = run(base + ['--prev', os.path.join(d, 'bad.hex')])
+            test(f'no key, refused: --prev that is {what}', refused(p, 'is not a transaction, as hex'), p.stderr.strip()[-60:])
+        p = run(base)
+        test('no key, no --prev: the unsigned hex alone on stdout, and the note that --input-sats is not checked',
+             p.returncode == 0 and len(p.stdout.strip().splitlines()) == 1 and 'is not checked without --prev' in p.stderr,
+             p.stderr.strip()[-80:])
+        p = run(base, input_sats='63100')
+        test('no key, change under 330 dropped: change 0 and the fee paid, 44,812',
+             p.returncode == 0 and 'change 0, fee 44,812' in p.stderr, p.stderr.strip()[-80:])
+        p = run(base + with_key, input_sats='63100')
+        v = parse_tx(bytes.fromhex(p.stdout.strip())).vsize() if p.returncode == 0 else 0
+        test('with the key, change under 330 dropped: the fee paid, 44,812, and its rate',
+             v > 0 and f'change 0, fee 44,812; {v:,} vB, {44_812 / v:.2f} sat/vB' in p.stderr, p.stderr.strip()[-120:])
+
+
 def solver_builds():
     builds = [check.binary_in(solver.SOLVER_DIR, b)
               for b in ('search_cpu', 'search_shani_cpu', 'search_armsha_cpu', 'search', 'search_metal')]
@@ -319,6 +381,51 @@ def legacy_four_solver_hits():
                 theirs = (sorted(py[0]), py[1]) if py else None
                 test(f'{name}, level {level} sizes, component {comp.i}: the first hit from first position {c0} is the '
                      'Python search\'s', mine == theirs and theirs is not None, f'{mine} against {theirs}')
+
+
+def solver_refuses_bad_ranges():
+    """The solver's job reader refuses ranges that would wrap: a subset's start + count past 2^64, a nonce range past
+    2^32, and a digest whose total length is below its suffix or too long for the 64-bit count of its bits. Ranges that
+    end exactly at their limit are still accepted."""
+    print('the solver\'s job reader: ranges that cannot wrap')
+    builds = [b for b in solver_builds() if solver.is_cpu(b)]
+    if not builds: return skip('the solver\'s job reader', 'no CPU build in solver/')
+    import struct
+    f4 = legacy_four_solver
+    lock = legacy_four.Lock.level(124, (59,) * 4)
+    pre = legacy._Pre(('d4' * 32, 1), [(66_000, b'\x00\x14' + bytes(range(20)))])
+    lt, seq0 = 600_000_321, 70_000
+    comp = f4.Component(lock, 1, pre, pre.tail(seq0 + 3, lt))
+    job = f4.nonce_job(lock, pre, lt, seq0, 4)
+    # the job's first digest record, as nonce_job writes it: 32 bytes of hash state, then its total length and its suffix's
+    codeX, _ = f4._codes(lock)
+    record = legacy._digest_at(pre.head + f4.varint(len(codeX)) + codeX, struct.pack('<I', 0) + pre.outs + struct.pack('<II', lt, 1))
+    o = job.find(record) + 32
+    suffix_len = struct.unpack_from('<I', record, 40)[0]
+    if job.count(record) != 1 or suffix_len < 64:
+        return test('the first digest record of a nonce job is found once, with a suffix of 64 bytes or more', False)
+
+    def with_total(n): return job[:o] + struct.pack('<Q', n) + job[o + 8:]
+
+    def answer(b, job):                                      # '' when the solver takes the job, or else what it says
+        try: solver._run(b, [job], f4._args(b, 1, f4.SMALL_BATCH) + ['--limit', 1024], f4.SMALL_BATCH)
+        except RuntimeError as e: return str(e)
+        return ''
+
+    cases = [('a subset range whose start + count wraps past 2^64 is refused', f4.subset_job(comp, 2 ** 64 - 1, 2), 'bad range of ranks'),
+             ('a subset range that starts at the number of subsets is still refused', f4.subset_job(comp, comp.subsets, 1), 'bad range of ranks'),
+             ('the last subset is still accepted', f4.subset_job(comp, comp.subsets - 1, 1), ''),
+             ('a nonce range whose start + count wraps past 2^32 is refused', f4.nonce_job(lock, pre, lt, 2, 2 ** 64 - 1), 'bad range of sequence numbers'),
+             ('the same range at the head of a job of mode 5 is refused', solver.MAGIC + struct.pack('<IIQ', 5, 2, 2 ** 64 - 1), 'bad range of sequence numbers'),
+             ('a nonce range that ends one past 2^32 is still refused', f4.nonce_job(lock, pre, lt, 2 ** 32 - 4, 5), 'bad range of sequence numbers'),
+             ('a nonce range that ends at 2^32 is still accepted', f4.nonce_job(lock, pre, lt, 2 ** 32 - 4, 4), ''),
+             ('a digest whose total length is below its suffix is refused', with_total(suffix_len - 64), 'bad digest suffix'),
+             ('a digest whose total length is 2^61 or more is refused', with_total(suffix_len + 2 ** 61), 'bad digest suffix'),
+             ('the job with its digest as written is still accepted', job, '')]
+    for b in builds:
+        for what, j, said in cases:
+            got = answer(b, j)
+            test(f'{os.path.basename(b)}: {what}', said in got if said else got == '', got)
 
 
 def legacy_default_solver():
@@ -672,7 +779,7 @@ def regtest():
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--regtest', action='store_true'); a = ap.parse_args()
-    basics(); curve(); figures(); mainnet(); p2wsh_spends(); p2wsh_solver_hits(); legacy_fundtx_key(); legacy_four_solver_hits(); legacy_default_solver(); segwit_default_solver(); legacy_four_solver_spend(); p2wsh_levels(); legacy_four_spends(); legacy_mainnet()
+    basics(); curve(); figures(); mainnet(); p2wsh_spends(); p2wsh_solver_hits(); legacy_fundtx_key(); legacy_fundtx_prev(); legacy_four_solver_hits(); solver_refuses_bad_ranges(); legacy_default_solver(); segwit_default_solver(); legacy_four_solver_spend(); p2wsh_levels(); legacy_four_spends(); legacy_mainnet()
     if a.regtest: regtest()
     print(f'\n{len(failed)} failed, {len(skipped)} skipped')
     return 1 if failed else 0

@@ -13,7 +13,7 @@
     p2wsh rate [--solver PATH] [--hybrid]    the solver's rate here, and the time to sign at each level
 
     legacy new LOCK.json --level 124 [--D 58] [--network N]   the legacy lock with four components
-    legacy fundtx LOCK.json --input TXID:V --input-sats S --value V --change ADDR --fee F [--key KEY.json --prev PREV.hex]
+    legacy fundtx LOCK.json --input TXID:V --input-sats S --value V --change ADDR --fee F [--prev PREV.hex] [--key KEY.json]
     legacy spend LOCK.json --funding FUND.hex --to ADDR --fee F [--output N | --outpoint TXID:N] [--solver PATH | --python | --hybrid]
     legacy demo [--level 124] [--D 58] [--solver PATH | --python | --hybrid]   funded, spent and mined on regtest
     legacy rate [--solver PATH] [--quick] [--hybrid]   the search's rates here (Python's, or the solver's), and the time to sign at each level
@@ -55,6 +55,7 @@ import json
 import math
 import os
 import re
+import struct
 import sys
 import tempfile
 import time
@@ -499,6 +500,16 @@ def parse_funding(raw, script, output=None):
     return t.txid(), pick[0][0], pick[0][1]
 
 
+def _prev_output(a, txid, n):
+    """The output of --prev that --input names: its transaction and its index are checked here, for both branches."""
+    try: prev = parse_tx(bytes.fromhex(open(a.prev).read().strip()))
+    except (ValueError, IndexError, struct.error): sys.exit(f'{a.prev} is not a transaction, as hex')
+    if prev.txid() != txid.lower(): sys.exit('--prev is not the transaction of --input')
+    i = int(n)
+    if not 0 <= i < len(prev.outputs): sys.exit(f'--prev has no output {n}')
+    return prev.outputs[i]
+
+
 def cmd_legacy_fundtx(a):
     d = json.load(open(a.file)); lock = _load_legacy(d)
     txid, n = a.input.split(':')
@@ -507,29 +518,33 @@ def cmd_legacy_fundtx(a):
     if change < 0: sys.exit('the input does not cover the value and the fee')
     t = Tx(2, 0); t.inputs.append(Input(txid, int(n), 0xfffffffd))
     t.outputs.append((a.value, lock.script))
+    fee = a.fee
     if change >= 330: t.outputs.append((change, script_of_address(a.change, d['network'])))
-    else: change = 0
+    else: fee += change; change = 0
     if not a.key:
+        if a.prev:
+            out = _prev_output(a, txid, n)
+            if out[0] != a.input_sats: sys.exit('that output does not hold the amount of --input-sats')
         print(t.serialize().hex())
-        print(f'unsigned: {a.value:,} sats to the lock, change {change:,}, fee {a.fee:,}; about {len(t.serialize()) + 110:,} '
-              'bytes once signed. Sign with signrawtransactionwithwallet, or give --key.', file=sys.stderr)
+        note = '' if a.prev else '; --input-sats is not checked without --prev'
+        print(f'unsigned: {a.value:,} sats to the lock, change {change:,}, fee {fee:,}; about {len(t.serialize()) + 110:,} '
+              f'bytes once signed{note}. Sign with signrawtransactionwithwallet, or give --key.', file=sys.stderr)
         return
     k = json.load(open(a.key))                       # an ordinary P2WPKH key: {"network", "key", ...}, mode 600
     if k.get('network') != d['network']: sys.exit('the key is for another network than the lock')
     key = int(k['key'], 16); pub = ecc.compress(ecc.mul(key))
     spk = b'\x00\x14' + hash160(pub)
     if a.prev:                                       # the transaction that paid the key: its output and amount
-        prev = parse_tx(bytes.fromhex(open(a.prev).read().strip()))
-        if prev.txid() != txid: sys.exit('--prev is not the transaction of --input')
-        if prev.outputs[int(n)] != (a.input_sats, spk): sys.exit('that output does not pay this key the amount of --input-sats')
+        out = _prev_output(a, txid, n)
+        if out != (a.input_sats, spk): sys.exit('that output does not pay this key the amount of --input-sats')
     code = b'\x76\xa9\x14' + hash160(pub) + b'\x88\xac'
     r, s = ecc.sign(key, t.bip143_digest(0, code, a.input_sats))
     t.inputs[0].witness = [ecc.der(r, s), pub]
     raw = t.serialize().hex()
     c = check.consensus(raw, open(a.prev).read().strip(), int(n)) if a.prev else None
     print(raw)
-    print(f'signed: {t.txid()}; {a.value:,} sats to the lock, change {change:,}, fee {a.fee:,}; {t.vsize():,} vB, '
-          f'{a.fee / t.vsize():.2f} sat/vB; consensus library: {_yes(c) if a.prev else "not run (no --prev)"}. '
+    print(f'signed: {t.txid()}; {a.value:,} sats to the lock, change {change:,}, fee {fee:,}; {t.vsize():,} vB, '
+          f'{fee / t.vsize():.2f} sat/vB; consensus library: {_yes(c) if a.prev else "not run (no --prev)"}. '
           'Nonstandard: give it to a miner directly.', file=sys.stderr)
     if c is False: sys.exit('refused by the consensus library')
 
@@ -815,7 +830,8 @@ def main(argv=None):
     s.add_argument('--input-sats', type=int, required=True); s.add_argument('--value', type=int, required=True)
     s.add_argument('--change', required=True); s.add_argument('--fee', type=int, required=True)
     s.add_argument('--key', help='sign the input here: a JSON file with the key of an ordinary P2WPKH output')
-    s.add_argument('--prev', help='the transaction that paid the key, as hex: its output is checked, and the consensus library runs')
+    s.add_argument('--prev', help='the transaction that paid the input, as hex: its output and amount are checked '
+                                  '(and, with --key, its script; the consensus library runs on the signed input)')
     s = l.add_parser('spend'); s.add_argument('file'); s.add_argument('--funding', required=True)
     s.add_argument('--to', required=True); s.add_argument('--fee', type=int, required=True)
     s.add_argument('--output', type=int, help='for a funding transaction that pays the lock more than once: the output to '

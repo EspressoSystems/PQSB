@@ -220,3 +220,5 @@ python3 -m qsb2 legacy fundtx lock.json --input TXID:VOUT --input-sats S --value
 ```
 
 `--prev` checks that the output pays this key exactly S sats and runs the consensus library on the signed input.
+Without `--key`, `--prev` must still be the transaction of the input, and its output must hold S sats: the script of
+that output is not checked. Without `--prev`, S is not checked.
