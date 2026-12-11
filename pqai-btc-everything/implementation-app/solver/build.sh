@@ -12,17 +12,17 @@
 # on every x86-64 CPU and picks its width when it starts.
 set -e
 cd "$(dirname "$0")"
-g++ -O2 -std=gnu++17 -x c++ -DQSB_HOST_BUILD -pthread -o search_cpu search.cu
+g++ -O3 -std=gnu++17 -x c++ -DQSB_HOST_BUILD -pthread -o search_cpu search.cu
 echo "built search_cpu"
 case "$(uname -m)" in
     arm64|aarch64)
-        g++ -O2 -std=gnu++17 -x c++ -DQSB_HOST_BUILD -DQSB_ARM_SHA -pthread -o search_armsha_cpu search.cu
+        g++ -O3 -std=gnu++17 -x c++ -DQSB_HOST_BUILD -DQSB_ARM_SHA -pthread -o search_armsha_cpu search.cu
         echo "built search_armsha_cpu"
         ;;
     x86_64|amd64)
         # Only where this CPU has the instructions: elsewhere the build would stop at its first hash.
         if grep -qw sha_ni /proc/cpuinfo 2>/dev/null || sysctl -n machdep.cpu.leaf7_features 2>/dev/null | grep -qw SHA; then
-            g++ -O2 -std=gnu++17 -x c++ -DQSB_HOST_BUILD -DQSB_X86_SHA -msha -msse4.1 -pthread -o search_shani_cpu search.cu
+            g++ -O3 -std=gnu++17 -x c++ -DQSB_HOST_BUILD -DQSB_X86_SHA -msha -msse4.1 -pthread -o search_shani_cpu search.cu
             echo "built search_shani_cpu"
         else
             rm -f search_shani_cpu
