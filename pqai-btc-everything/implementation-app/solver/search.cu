@@ -17,7 +17,7 @@
  *   mode 8  component 1, 2 or 3: a subset of t of 3 to 5 deletions among the K - G entries of the list that the
  *           earlier components did not take (up to SUB_ENT_MAX).
  *
- * The host checks every report again.
+ * The Python caller checks every report again before it is used.
  *
  * GPU build:  nvcc -O3 -o search search.cu
  * CPU build:  g++ -O2 -std=gnu++17 -x c++ -DQSB_HOST_BUILD -pthread -o search_cpu search.cu
@@ -918,7 +918,7 @@ static void read_digest(FILE *f, DevJob *d, uint32_t g, uint32_t k) {
     d->g_lock[g][k] = rd32(f);
     rd(f, d->g_pre[g][k], 32);
     uint8_t suffix[128];
-    if (suffix_len > 128 || d->g_lock[g][k] + 4 > suffix_len || d->g_lock[g][k] >= 64 || (total - suffix_len) % 64) die("gate: bad digest suffix");
+    if (suffix_len > 128 || d->g_lock[g][k] + 4 > suffix_len || d->g_lock[g][k] >= 64 || total < suffix_len || total >> 61 || (total - suffix_len) % 64) die("gate: bad digest suffix");
     rd(f, suffix, suffix_len);
     for (int i = 0; i < 4; i++) suffix[d->g_lock[g][k] + i] = 0;
     size_t padded;
@@ -952,7 +952,7 @@ static void load_job(const char *path, Job *job) {
         d->g_count = 1;
         d->g_start = rd32(f);
         job->gate_count = rd64(f);
-        if (job->gate_count == 0 || (uint64_t)d->g_start + job->gate_count > 0x100000000ULL) die("nonce: bad range of sequence numbers");
+        if (job->gate_count == 0 || job->gate_count > 0x100000000ULL - d->g_start) die("nonce: bad range of sequence numbers");
         rd(f, d->g_bound[0], 32); rd(f, d->g_floor[0], 32);
         rd(f, d->p_s0[0], 32); rd(f, d->p_s0[1], 32);
         read_digest(f, d, 0, 0);                 /* z1 */
@@ -965,7 +965,7 @@ static void load_job(const char *path, Job *job) {
         d->g_count = 1;
         d->g_start = rd32(f);
         job->gate_count = rd64(f);
-        if (job->gate_count == 0 || (uint64_t)d->g_start + job->gate_count > 0x100000000ULL) die("nonce: bad range of sequence numbers");
+        if (job->gate_count == 0 || job->gate_count > 0x100000000ULL - d->g_start) die("nonce: bad range of sequence numbers");
         rd(f, d->g_bound[0], 32); rd(f, d->g_floor[0], 32);
         d->p_ntarg = rd32(f);
         if (d->p_ntarg < 2 || d->p_ntarg > 2 * POOL_MAX) die("nonce: bad number of scalars");
@@ -1161,7 +1161,8 @@ static void load_subset(const char *path, SubJob *s, uint64_t *start, uint64_t *
         for (int i = 0; i < 16; i++) m[i] = s->bw[at & 3][(at >> 2) + i];
         block_kw(m, s->full_kw[blk]);
     }
-    if (*count == 0 || *start + *count > s->binom[n_ent][picks]) die("subset: bad range of ranks");
+    const uint64_t total = s->binom[n_ent][picks];
+    if (*count == 0 || *start > total || *count > total - *start) die("subset: bad range of ranks");
     tile_job = s;
     subset_loads++;
 }

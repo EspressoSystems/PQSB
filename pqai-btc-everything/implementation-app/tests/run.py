@@ -321,6 +321,51 @@ def legacy_four_solver_hits():
                      'Python search\'s', mine == theirs and theirs is not None, f'{mine} against {theirs}')
 
 
+def solver_refuses_bad_ranges():
+    """The solver's job reader refuses ranges that would wrap: a subset's start + count past 2^64, a nonce range past
+    2^32, and a digest whose total length is below its suffix or too long for the 64-bit count of its bits. Ranges that
+    end exactly at their limit are still accepted."""
+    print('the solver\'s job reader: ranges that cannot wrap')
+    builds = [b for b in solver_builds() if solver.is_cpu(b)]
+    if not builds: return skip('the solver\'s job reader', 'no CPU build in solver/')
+    import struct
+    f4 = legacy_four_solver
+    lock = legacy_four.Lock.level(124, (59,) * 4)
+    pre = legacy._Pre(('d4' * 32, 1), [(66_000, b'\x00\x14' + bytes(range(20)))])
+    lt, seq0 = 600_000_321, 70_000
+    comp = f4.Component(lock, 1, pre, pre.tail(seq0 + 3, lt))
+    job = f4.nonce_job(lock, pre, lt, seq0, 4)
+    # the job's first digest record, as nonce_job writes it: 32 bytes of hash state, then its total length and its suffix's
+    codeX, _ = f4._codes(lock)
+    record = legacy._digest_at(pre.head + f4.varint(len(codeX)) + codeX, struct.pack('<I', 0) + pre.outs + struct.pack('<II', lt, 1))
+    o = job.find(record) + 32
+    suffix_len = struct.unpack_from('<I', record, 40)[0]
+    if job.count(record) != 1 or suffix_len < 64:
+        return test('the first digest record of a nonce job is found once, with a suffix of 64 bytes or more', False)
+
+    def with_total(n): return job[:o] + struct.pack('<Q', n) + job[o + 8:]
+
+    def answer(b, job):                                      # '' when the solver takes the job, or else what it says
+        try: solver._run(b, [job], f4._args(b, 1, f4.SMALL_BATCH) + ['--limit', 1024], f4.SMALL_BATCH)
+        except RuntimeError as e: return str(e)
+        return ''
+
+    cases = [('a subset range whose start + count wraps past 2^64 is refused', f4.subset_job(comp, 2 ** 64 - 1, 2), 'bad range of ranks'),
+             ('a subset range that starts at the number of subsets is still refused', f4.subset_job(comp, comp.subsets, 1), 'bad range of ranks'),
+             ('the last subset is still accepted', f4.subset_job(comp, comp.subsets - 1, 1), ''),
+             ('a nonce range whose start + count wraps past 2^32 is refused', f4.nonce_job(lock, pre, lt, 2, 2 ** 64 - 1), 'bad range of sequence numbers'),
+             ('the same range at the head of a job of mode 5 is refused', solver.MAGIC + struct.pack('<IIQ', 5, 2, 2 ** 64 - 1), 'bad range of sequence numbers'),
+             ('a nonce range that ends one past 2^32 is still refused', f4.nonce_job(lock, pre, lt, 2 ** 32 - 4, 5), 'bad range of sequence numbers'),
+             ('a nonce range that ends at 2^32 is still accepted', f4.nonce_job(lock, pre, lt, 2 ** 32 - 4, 4), ''),
+             ('a digest whose total length is below its suffix is refused', with_total(suffix_len - 64), 'bad digest suffix'),
+             ('a digest whose total length is 2^61 or more is refused', with_total(suffix_len + 2 ** 61), 'bad digest suffix'),
+             ('the job with its digest as written is still accepted', job, '')]
+    for b in builds:
+        for what, j, said in cases:
+            got = answer(b, j)
+            test(f'{os.path.basename(b)}: {what}', said in got if said else got == '', got)
+
+
 def legacy_default_solver():
     """The legacy commands' default search: the build default_solver picks, except search_cpu on a CPU with the SHA-256
     instructions, where Python is faster; a build named with --solver is always taken."""
@@ -672,7 +717,7 @@ def regtest():
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--regtest', action='store_true'); a = ap.parse_args()
-    basics(); curve(); figures(); mainnet(); p2wsh_spends(); p2wsh_solver_hits(); legacy_fundtx_key(); legacy_four_solver_hits(); legacy_default_solver(); segwit_default_solver(); legacy_four_solver_spend(); p2wsh_levels(); legacy_four_spends(); legacy_mainnet()
+    basics(); curve(); figures(); mainnet(); p2wsh_spends(); p2wsh_solver_hits(); legacy_fundtx_key(); legacy_four_solver_hits(); solver_refuses_bad_ranges(); legacy_default_solver(); segwit_default_solver(); legacy_four_solver_spend(); p2wsh_levels(); legacy_four_spends(); legacy_mainnet()
     if a.regtest: regtest()
     print(f'\n{len(failed)} failed, {len(skipped)} skipped')
     return 1 if failed else 0
