@@ -38,6 +38,28 @@ import Introspection
 #print axioms Introspection.Script.Toy.simulatable
 #print axioms Introspection.Script.Toy.unforgeable
 
+#check @Introspection.Script.AbstractRetryModel.compose
+#print axioms Introspection.Script.AbstractRetryModel.compose_total
+#print axioms Introspection.Script.AbstractRetryModel.compose
+#print axioms Introspection.Script.Construction.rounds_dominated_decay
+#print axioms Introspection.Script.Construction.step2_decay
+#print axioms Introspection.Script.Construction.step1_stopped
+#print axioms Introspection.Script.Construction.badUpto_bound
+#print axioms Introspection.Script.Construction.badUpto_expected_bound
+#print axioms Introspection.Script.Construction.badUpto_uniform_bound
+#print axioms Introspection.Script.Construction.badUpto_expected_exp
+#print axioms Introspection.Script.Construction.scriptRoundsMean_id_le
+#print axioms Introspection.Script.Construction.scriptRoundsMean_sq_le
+#print axioms Introspection.Script.Construction.scriptRoundsMeanExp_le
+#check @Introspection.Script.Construction.unforgeable_expected
+#print axioms Introspection.Script.Construction.unforgeable_expected
+#check @Introspection.Script.Construction.unforgeable_uniform
+#print axioms Introspection.Script.Construction.unforgeable_uniform
+#check @Introspection.Script.Construction.retry_compose_assumed
+#print axioms Introspection.Script.Construction.retry_compose_assumed
+#check @Introspection.Script.Construction.retry_compose_budgeted
+#print axioms Introspection.Script.Construction.retry_compose_budgeted
+
 #print axioms Introspection.Malleable.CommitReveal.advantage_le
 #print axioms Introspection.Malleable.CommitReveal.advantage_le_of_injective
 #print axioms Introspection.Malleable.CommitReveal.advantage_le_add_collision
