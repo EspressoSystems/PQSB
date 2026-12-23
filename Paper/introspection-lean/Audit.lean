@@ -59,6 +59,16 @@ import Introspection
 #print axioms Introspection.Script.Construction.retry_compose_assumed
 #check @Introspection.Script.Construction.retry_compose_budgeted
 #print axioms Introspection.Script.Construction.retry_compose_budgeted
+#print axioms Introspection.Script.RetrySanity.cap1_sign_success
+#print axioms Introspection.Script.RetrySanity.cap1_sign_timeout
+#print axioms Introspection.Script.RetrySanity.cap2_sign_retry_second
+#print axioms Introspection.Script.RetrySanity.cap2_sign_timeout
+#print axioms Introspection.Script.RetrySanity.cap1_timeout_can_win
+#print axioms Introspection.Script.RetrySanity.cap2_timeout_can_win
+#print axioms Introspection.Script.RetrySanity.cap1_timeout_can_lose
+#print axioms Introspection.Script.RetrySanity.toy_unforgeable_cap1
+#print axioms Introspection.Script.RetrySanity.toy_unforgeable_uniform
+#print axioms Introspection.Script.RetrySanity.toy_uniform_bound_lt_top
 
 #print axioms Introspection.Malleable.CommitReveal.advantage_le
 #print axioms Introspection.Malleable.CommitReveal.advantage_le_of_injective

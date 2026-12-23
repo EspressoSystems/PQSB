@@ -3,49 +3,59 @@ import Introspection.Script.Queries
 import Introspection.Script.Signer
 import Introspection.Retry.Uniform
 
-/-! Abstract retry-composition and stopping-time bounds for Construction 2 (Theorem 2).
+/-! Refined finite-retry composition and stopping-time bounds for Construction 2 (Theorem 2).
 
-    `Introspection.Script.Main` proves Theorem 2 (`Script.Construction.unforgeable`) for a
-    capped signer (`T` rounds) with the worst-case cap nonce bound `(Qc * T + T(T-1)/2) / |R|`
-    and an un-decayed all-rounds-fail base advantage `Malleable.advantage c.base B₂`.
+    Upstream already formalizes Corollary 1 (`Introspection/Retry/`) and capped-`T` Theorem 2
+    (`Introspection/Script/Main.lean`, `Script.Construction.unforgeable`). In `Main.lean`,
+    Theorem 2 uses the worst-case cap nonce bound `(Qc * T + T(T - 1)/2) / |R|` and an
+    un-decayed all-rounds-fail base advantage `Malleable.advantage c.base B₂`.
 
-    This module adds two layers without altering any existing declaration:
-    1. **Abstract retry composition (`AbstractRetryModel.compose`, `compose_total`):**
-       an implementation-agnostic composition theorem that explicitly assumes a nonce-bad
-       bound `ε_ρ`, a base-layer / simulator / hidden-input bound `Γ * (ε_base + ε_hid) +
-       failRate ^ T * ε_bot` (or total `ε_H`), and a variant-search bound `ε_search`,
-       under explicit Step-1 coupling (`couple`) and ideal-win dichotomy (`split`) hypotheses.
-    2. **Stopping-time and cap-independent retry composition for `Script.Construction`:**
+    This module adds a refined finite-retry composition layer for Theorem 2 without altering
+    any existing declaration:
+    1. **Abstract event-union composition helpers (`AbstractRetryModel.compose_total`,
+       `AbstractRetryModel.compose`):**
+       - `compose_total` is a conditional event-union lemma combining assumed nonce (`ε_ρ`),
+         base/hidden-input (`ε_H`), and variant-search (`ε_search`) bounds under explicit
+         Step-1 coupling (`couple`) and ideal-win dichotomy (`split`) hypotheses.
+       - `compose` is a composition helper specializing `ε_H` to a caller-supplied decomposed
+         bound `Γ * (ε_base + ε_hid) + failRate ^ T * ε_bot`.
+    2. **Refined stopping-time and cap-independent bounds for `Script.Construction`:**
        - Tightened Step 2 (`rounds_dominated_decay`, `step2_decay`): under a uniform
          fresh-round success lower bound `θ ≤ Pr[w ← W; (c.search H k w).isSome]`, the
          all-rounds-fail term decays exponentially as `(1 - θ) ^ T * Adv_base(B₂)`.
-       - Stopping-time Step 1 (`step1_stopped`, `badUpto_bound`, `step1_expected`,
-         `step1_uniform`): couples real and ideal tables via a finite composition of
-         per-round involutions (`seqSwap`), charging nonce events only up to the ideal
-         stopping round `T_ρ = idealStopIdx + 1`. This yields the paper's expectation nonce
-         term `(Qc * E[T_ρ] + E[T_ρ(T_ρ - 1)] / 2) / |R|` (`unforgeable_expected`) and the
-         cap-independent geometric bound `(Qc * θ⁻¹ + θ⁻¹ * θ⁻¹) / |R|` (`unforgeable_uniform`)
-         for every finite cap `T ≥ 1`.
-       - Assumed-bounds composition (`retry_compose_assumed`, `retry_compose_uniform`,
-         `retry_compose_budgeted`): explicitly takes assumed base-signature bounds (either
-         directly on `B₁`/`B₂` or universally over query-budgeted `Malleable.Adversary`s
-         via `simReduction_within` and `botReduction_within`) and/or an assumed nonce bound
-         `ε_ρ`, stating all dependence and stopping assumptions explicitly.
+       - Stopping-time Step 1 (`step1_stopped`, `badUpto_bound`, `badUpto_expected_bound`,
+         `badUpto_expected_exp`, `badUpto_uniform_bound`): couples real and ideal tables via
+         a finite composition of per-round involutions (`seqSwap`), charging nonce events only
+         up to the ideal stopping round `T_ρ = idealStopIdx + 1`. This yields the expectation
+         nonce term `(Qc * E[T_ρ] + E[T_ρ(T_ρ - 1)] / 2) / |R|` (`unforgeable_expected`) and
+         the cap-independent geometric bound `(Qc * θ⁻¹ + θ⁻¹ * θ⁻¹) / |R|`
+         (`unforgeable_uniform`) for every finite cap `T ≥ 1`.
+       - Explicit-assumption and query-budgeted composition (`retry_compose_assumed`,
+         `unforgeable_uniform`, `retry_compose_budgeted`): explicitly takes assumed
+         base-signature bounds (directly on `B₁`/`B₂` or universally over query-budgeted
+         `Malleable.Adversary`s via `simReduction_within` and `botReduction_within`) and/or
+         an assumed nonce bound `ε_ρ`.
 
     **Dependence assumptions:**
     - `H : X → V`, `chal : M × R → W`, and `ρs : Fin T → R` are mutually independent uniform
       tables/tuples (finite-domain classical random-oracle model).
     - `c.search H k w` depends on `(m, ρ)` solely through `w = chal (m, ρ)` (no hidden
       oracle inputs: `ε_hid = 0` in the `Script.Construction` theorems; nonzero `ε_hid` is
-      carried explicitly in `AbstractRetryModel.compose`).
+      carried only in the abstract helper `AbstractRetryModel.compose`).
     - Conditional on fixed `(H, k)`, fresh round challenges `ws j` are i.i.d. uniform on `W`.
 
-    **Stopping assumptions:**
+    **Stopping assumptions and `ℝ≥0∞` vacuity caveat:**
     - The signer is capped at a finite number of rounds (`T + 1` or `T ≥ 1`) and returns
       `none` (`⊥`) if every round fails; the adversary may continue after `none`.
-    - `unforgeable_uniform` and `retry_compose_uniform` give an upper bound independent of
-      the cap `T ≥ 1` assuming a uniform per-round success lower bound `θ`. Passing to the
-      unbounded limit `T → ∞` is not formalized.
+    - `unforgeable_uniform` and `retry_compose_budgeted` (and `badUpto_uniform_bound`,
+      `scriptRoundsMean_id_le`, `scriptRoundsMean_sq_le`) give a cap-independent bound for
+      every finite cap `T ≥ 1` under a uniform per-round success lower bound `θ`. Because
+      bounds live in `ℝ≥0∞` where `0⁻¹ = ⊤`, obtaining a meaningful finite uniform bound
+      requires a strictly positive success lower bound (`0 < θ`) and `Fintype.card R > 0`;
+      taking `θ = 0` makes the right-hand side `⊤` and yields a vacuous inequality.
+    - Passing to the unbounded limit `T → ∞` and instantiating Theorem 2 with a concrete
+      PQSB protocol (beyond the toy sanity fixtures in `Script/Toy.lean` and
+      `Script/RetrySanity.lean`) remain separate open gaps.
 
     **Scope / non-claims:**
     This file proves classical, finite-domain probability inequalities in `ℝ≥0∞`. It does
@@ -55,7 +65,7 @@ namespace Introspection.Script
 open OracleComp OracleSpec Malleable MeasureTheory
 open scoped ENNReal
 
-/-! ## 1. Abstract retry-composition theorem -/
+/-! ## 1. Abstract event-union composition helpers -/
 
 /-- An abstract coupled retry experiment on a sample space `Ω`, separating the real winning
     event into a nonce bad event (`nonceBad`), a base-layer / hidden-input break (`baseBad`),
@@ -73,7 +83,7 @@ structure AbstractRetryModel (Ω : Type) where
       a variant puzzle win on a fresh message. -/
   split : ∀ ω ∈ support world, idealWin ω → baseBad ω ∨ varWin ω
 
-/-- **Abstract retry-composition theorem (total form):** under the explicit coupling and
+/-- **Abstract event-union composition lemma (total form):** under the explicit coupling and
     dichotomy assumptions of `M`, assumed bounds `ε_ρ` (nonce events), `ε_H` (base-layer and
     hidden-input events), and `ε_search` (variant puzzle search) compose additively. -/
 theorem AbstractRetryModel.compose_total {Ω : Type} (M : AbstractRetryModel Ω)
@@ -92,11 +102,12 @@ theorem AbstractRetryModel.compose_total {Ω : Type} (M : AbstractRetryModel Ω)
     _ ≤ (ε_H + ε_search) + ε_ρ := by gcongr
     _ = ε_H + ε_ρ + ε_search := by ring
 
-/-- **Abstract retry-composition theorem (decomposed form):** explicitly separates simulation
-    loss `Γ`, base-signature bound `ε_base`, hidden-input bound `ε_hid`, finite-cap timeout
-    decay `failRate ^ T * ε_bot`, nonce bound `ε_ρ`, and variant-search bound `ε_search`.
-    This is a classical probability-composition statement; it does not establish hardness
-    or quantum security. -/
+/-- **Abstract retry-composition helper (decomposed form):** specializes `compose_total` to a
+    caller-assumed decomposed base bound `Γ * (ε_base + ε_hid) + failRate ^ T * ε_bot`,
+    keeping simulation loss `Γ`, base-signature bound `ε_base`, hidden-input bound `ε_hid`,
+    finite-cap timeout decay `failRate ^ T * ε_bot`, nonce bound `ε_ρ`, and variant-search
+    bound `ε_search` syntactically explicit. This helper assumes its component bounds and
+    does not establish hardness or quantum security. -/
 theorem AbstractRetryModel.compose {Ω : Type} (M : AbstractRetryModel Ω)
     (Γ ε_base ε_hid ε_bot failRate ε_ρ ε_search : ℝ≥0∞) (T : Nat)
     (hNonce : Pr{let ω ← M.world}[M.nonceBad ω] ≤ ε_ρ)
@@ -832,7 +843,8 @@ theorem scriptStop_tail [SampleableType W] (H : X → V) (k : K) (θ : ℝ≥0�
         simp [hn]
     _ ≤ (1 - θ) ^ (i : Nat) := uniformFin_prefix_le _ (1 - θ) hfail i
 
-/-- `E[T_ρ] ≤ 1 / θ` for every finite cap `T + 1`. -/
+/-- `E[T_ρ] ≤ 1 / θ` for every finite cap `T + 1`. Requires `0 < θ` for a finite
+    non-vacuous bound (at `θ = 0`, `θ⁻¹ = ⊤` in `ℝ≥0∞`). -/
 theorem scriptRoundsMean_id_le [SampleableType W] (H : X → V) (k : K) (θ : ℝ≥0∞)
     (hθ : θ ≤ Pr{let w ← $ᵗ W}[(c.search H k w).isSome]) (T : Nat) :
     c.scriptRoundsMean H k T (fun t => (t : ℝ≥0∞)) ≤ θ⁻¹ := by
@@ -851,7 +863,8 @@ theorem scriptRoundsMean_id_le [SampleableType W] (H : X → V) (k : K) (θ : �
       Finset.sum_le_sum fun i _ => by rw [one_mul]; exact c.scriptStop_tail H k θ hθ T i
     _ ≤ θ⁻¹ := Introspection.Retry.geom_sum_le θ h1 (T + 1)
 
-/-- `E[T_ρ (T_ρ - 1)] ≤ 2 / θ²` for every finite cap `T + 1`. -/
+/-- `E[T_ρ (T_ρ - 1)] ≤ 2 / θ²` for every finite cap `T + 1`. Requires `0 < θ` for a finite
+    non-vacuous bound (at `θ = 0`, `θ⁻¹ = ⊤` in `ℝ≥0∞`). -/
 theorem scriptRoundsMean_sq_le [SampleableType W] (H : X → V) (k : K) (θ : ℝ≥0∞)
     (hθ : θ ≤ Pr{let w ← $ᵗ W}[(c.search H k w).isSome]) (T : Nat) :
     c.scriptRoundsMean H k T (fun t => (t : ℝ≥0∞) * ((t : ℝ≥0∞) - 1)) ≤
@@ -925,7 +938,8 @@ theorem badUpto_expected_bound [DecidableEq M] [DecidableEq R] [Fintype R]
   simpa only [prEvent_norm] using hbound
 
 /-- Uniform-in-cap nonce bound for `Script.Construction`: under `θ ≤ Pr[round succeeds]`,
-    `Pr[badUpto] ≤ (Qc / θ + 1 / θ²) / |R|` for every finite cap `T + 1`. -/
+    `Pr[badUpto] ≤ (Qc / θ + 1 / θ²) / |R|` for every finite cap `T + 1`. Meaningful finite
+    bounds require `0 < θ` and `Fintype.card R > 0`; `θ = 0` yields `⊤` in `ℝ≥0∞`. -/
 theorem badUpto_uniform_bound [DecidableEq M] [DecidableEq R] [Fintype R]
     [SampleableType W] [SampleableType R] (H : X → V) (k : K) (a : Tree X V M R W G)
     (chal : M × R → W) (T Qc : Nat) (θ : ℝ≥0∞)
@@ -1414,7 +1428,9 @@ theorem unforgeable_expected (sim : Simulator X V P N S t G W) (α Γ θ : ℝ�
     `T ≥ 1`, assuming every supported key `(H, k)` has fresh-round success probability at
     least `θ`, the retry advantage satisfies
     `Adv(T, A) ≤ Γ * Adv_base(B₁) + (1 - θ)^T * Adv_base(B₂) + (Qc/θ + 1/θ²)/|R| + (Qc + 1)*α`.
-    The nonce term is independent of `T`, and the timeout term decays as `(1 - θ)^T`. -/
+    The nonce term is independent of `T`, and the timeout term decays as `(1 - θ)^T`.
+    Meaningful finite bounds require `0 < θ` (and `Fintype.card R > 0`), since `0⁻¹ = ⊤` in
+    `ℝ≥0∞` makes the `θ = 0` case vacuous; the unbounded limit `T → ∞` is not formalized. -/
 theorem unforgeable_uniform (sim : Simulator X V P N S t G W) (α Γ θ : ℝ≥0∞)
     (hα : c.ForgerBound α) (hΓ : c.Simulatable sim Γ)
     (hθ : ∀ H, ∀ k ∈ support (c.base.keygen H),
@@ -1528,9 +1544,10 @@ theorem retry_compose_assumed (sim : Simulator X V P N S t G W) (α Γ θ ε_ρ 
 
 /-- **Query-budgeted retry-composition theorem:** combines `unforgeable_uniform` with the
     explicit `H`-query accounting of `simReduction_within` and `botReduction_within`.
-    Assumes a base-signature bound `ε_base` for every base adversary making at most
+    Assumes a base-signature bound `ε_sim` for every base adversary making at most
     `Qh + Qs` queries to `H` (and `ε_bot` for `Qh` queries), discharging the nonce bound to
-    `(Qc/θ + 1/θ²)/|R|` uniformly over all finite caps `T ≥ 1`. -/
+    `(Qc/θ + 1/θ²)/|R|` uniformly over all finite caps `T ≥ 1`. Meaningful finite bounds
+    require `0 < θ` (and `Fintype.card R > 0`), since `θ = 0` yields `⊤` in `ℝ≥0∞`. -/
 theorem retry_compose_budgeted (sim : Simulator X V P N S t G W) (α Γ θ ε_sim ε_bot : ℝ≥0∞)
     (hα : c.ForgerBound α) (hΓ : c.Simulatable sim Γ)
     (hθ : ∀ H, ∀ k ∈ support (c.base.keygen H),

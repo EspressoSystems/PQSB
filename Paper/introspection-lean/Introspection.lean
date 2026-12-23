@@ -5,6 +5,7 @@ import Introspection.Retry.Sanity
 import Introspection.Script.Main
 import Introspection.Script.Queries
 import Introspection.Script.RetryComposition
+import Introspection.Script.RetrySanity
 import Introspection.Script.Signer
 import Introspection.Script.Toy
 import Introspection.Malleable.CommitReveal
