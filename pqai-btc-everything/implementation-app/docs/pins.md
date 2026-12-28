@@ -75,7 +75,7 @@ comparison, the lock without pins asked the signer for 2^37.89 tries at level 80
   the fewest arrangements there can be: 5! = 120 with 4 pins, 3! = 6 with 5, 2! = 2 with 6.
 * **The signer.** `PinLock.owner_tries`: each position chooses among the commitments left, less those that a pin
   below it needs. About 95% of the solutions leave 120 arrangements; the others leave 240 or more and are dropped. The
-  figures above include that (`KEPT`).
+  figures above include that (`KEPT`). The signer's expected number of tries assumes the cell layout described in [Key generation](p2wsh.md#key-generation), which keeps the scalar windows disjoint.
 
 ## What was tested
 
